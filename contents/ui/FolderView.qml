@@ -557,12 +557,28 @@ FocusScope {
             id: rubberBandObject
 
             // Folder.RubberBand {
+            // Use the same look as stock Plasma 6 desktopcontainment: the plain
+            // Rectangle that replaced Folder.RubberBand here was unstyled, so the
+            // selection rubberband rendered as a solid white sharp-cornered box.
             Rectangle {
                 id: rubberBand
 
                 width: 0
                 height: 0
                 z: 99999
+
+                SystemPalette {
+                    id: sysPalette
+                    colorGroup: SystemPalette.Active
+                }
+
+                radius: Kirigami.Units.cornerRadius
+                border.color: sysPalette.highlight
+                color: Qt.alpha(border.color, 0.3)
+
+                function intersects(rect) {
+                    return x + width >= rect.x && y + height >= rect.y && rect.x + rect.width >= x && rect.y + rect.height >= y;
+                }
 
                 function close() {
                     opacityAnimation.restart();
