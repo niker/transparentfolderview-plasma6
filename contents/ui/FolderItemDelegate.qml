@@ -184,12 +184,70 @@ Item {
         return model.url.toString();
     }
 
-    // resolved once per delegate - the file cannot change without the item being re-created
+    // org.kde.trans: this stays a live binding on purpose. On a cold Plasma start the
+    // delegate can be created before its model row has a url; capturing the url once then
+    // left every entry with an empty url, so no *.desktop file was resolved and the raw
+    // file name stuck for the whole lifetime of the delegate.
     property string entryUrl: itemUrlString()
-    property var desktopEntry: (entryUrl.endsWith(".desktop")
-        && rawDisplay() === fileNameOf(entryUrl))
-        ? parseDesktopEntry(desktopEntryText(entryUrl))
-        : { name: "", icon: "" }
+
+    // Resolves Name/Icon from the entry itself. A *.desktop file is always parsed when we
+    // can read it - Plasma only hands us the friendly name when its own KFileItem accepts
+    // the entry, and when it does not, the display role gives us the file name with the
+    // extension hidden, which no longer matches the file name and used to defeat the old
+    // "is this the literal file name?" test.
+    property int resolveAttempt: 0
+    property var desktopEntry: resolveDesktopEntry()
+
+    function resolveDesktopEntry()
+    {
+        if (!entryUrl.endsWith(".desktop")) {
+            return { name: "", icon: "" };
+        }
+        const text = desktopEntryText(entryUrl);
+        const found = parseDesktopEntry(text);
+        debugProbe(entryUrl, text, found);
+        return found;
+    }
+
+    // A read that failed must not stick: at (re)start kdeinit/kioslave may still be coming
+    // up, so retry until the entry is readable and give up after a few attempts.
+    Timer {
+        id: entryRetry
+        interval: 300
+        repeat: true
+        running: main.entryUrl.endsWith(".desktop") && main.desktopEntry.name === ""
+            && main.resolveAttempt < 10
+        onTriggered: {
+            main.resolveAttempt++;
+            main.desktopEntry = main.resolveDesktopEntry();
+        }
+    }
+
+    onEntryUrlChanged: {
+        main.resolveAttempt = 0;
+        main.debugLogged = false;
+        main.desktopEntry = main.resolveDesktopEntry();
+    }
+
+    // TEMP DEBUG (trans-1.0.32): one PUT per attempt per delegate, last write wins.
+    property bool debugLogged: false
+    function debugProbe(urlString, text, found)
+    {
+        try {
+            const line = JSON.stringify({
+                attempt: main.resolveAttempt,
+                file: fileNameOf(urlString),
+                display: rawDisplay(),
+                readLen: text.length,
+                name: found.name,
+                icon: found.icon
+            });
+            const put = new XMLHttpRequest();
+            put.open("PUT", "file:///tmp/trans-names-" + main.index + ".log", false);
+            put.send(line);
+        } catch (e) {
+        }
+    }
 
     property string displayName: (desktopEntry.name !== "") ? desktopEntry.name : rawDisplay()
 

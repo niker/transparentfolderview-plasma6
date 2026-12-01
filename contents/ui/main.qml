@@ -335,13 +335,12 @@ ContainmentItem {
             // Sets the containment in edit mode when we go in edit mode as well
             onEditModeChanged: Plasmoid.containment.corona.editMode = editMode;
 
-            // org.kde.trans: stock Plasma clamps a saved fence geometry to
-            // gridUnit*3 (192px here) when it restores it, even though the view
-            // itself happily shrinks to a single row of icons at runtime. That
-            // made a one-row fence come back with a band of empty space above
-            // and below it after every restart. 32px is the floor: small enough
-            // for a tight single row, still big enough that a fence can never
-            // become invisible or impossible to grab.
+            // org.kde.trans: stock Plasma only uses this floor when it has no saved
+            // geometry for an applet (AppletsLayout::createContainerForApplet takes the
+            // !geometryWasSaved branch) - gridUnit*3 is 192px, which is exactly the band of
+            // empty space a one-row fence came back with. A restored geometry is applied
+            // verbatim, so this only ever affects fences created without one; 32px keeps
+            // such a fence tight while still being grabbable.
             minimumItemWidth: 32
             minimumItemHeight: minimumItemWidth
 
