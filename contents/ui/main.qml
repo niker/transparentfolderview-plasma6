@@ -135,13 +135,14 @@ ContainmentItem {
             lines = `TRANS-DBG ${tag}: failed: ${e}`;
         }
         // org.kde.trans: console output from this applet never reaches the journal
-        // (only engine warnings do), so the sample is written to a plain file.
+        // (only engine warnings do) and QML XMLHttpRequest cannot write files, so the
+        // sample is appended to Plasma's own per-applet storage directory.
         try {
-            const xhr = new XMLHttpRequest;
-            xhr.open("PUT", "file:///tmp/trans-geom.log");
-            xhr.send(`${new Date().toISOString()} ${lines}\n`);
+            const prev = Plasmoid.storage.readConfigFile("trans-geom.log");
+            Plasmoid.storage.writeConfigFile("trans-geom.log",
+                `${prev ?? ""}${new Date().toISOString()} ${lines}\n`);
         } catch (e2) {
-            console.warn(`TRANS-DBG ${tag}: write failed: ${e2}`);
+            console.error(`TRANS-DBG ${tag}: write failed: ${e2}`);
         }
     }
 
@@ -449,6 +450,9 @@ ContainmentItem {
                 return;
             }
 
+            // org.kde.trans: TEMPORARY probe - proves this block runs and that
+            // console.error (unlike console.warn) is journalled. Remove with dbgGeom.
+            console.error("TRANS-DBG onCompleted entered");
             Plasmoid.setInternalAction("configure", configAction)
             updateGridSize();
 
