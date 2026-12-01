@@ -34,6 +34,16 @@ FocusScope {
 
     readonly property bool lockedByKiosk: !KAuthorized.authorize("editable_desktop_icons")
 
+    // org.kde.trans: true while the view is being restored from its configuration.
+    // The write-back handlers below must not run during that phase - see the note on
+    // viewPropertiesMenu.Component.onCompleted.
+    property bool _loadingConfig: true
+
+    // org.kde.trans: true while the "Sort by Most Used" toggle is itself changing the
+    // built-in sort mode, so the write-back handler below does not treat that programmatic
+    // change as a user picking another sort order and switch the option straight back off.
+    property bool applyingMostUsedSort: false
+
     focus: true
 
     function updateContextualActions() {
@@ -83,43 +93,73 @@ FocusScope {
         id: viewPropertiesMenu
 
         showLayoutActions: !isPopup
-        showLockAction: isContainment
+        // org.kde.trans: icons can be dragged in this applet too (not only in a
+        // containment), so the "Lock Icons" toggle has to be offered here as well.
+        showLockAction: true
         showIconSizeActions: !root.useListViewMode
 
         lockedEnabled: !lockedByKiosk
 
+        // org.kde.trans: every handler below mirrors a menu change into the applet
+        // configuration. They are suppressed while _loadingConfig is true, otherwise the
+        // initial restore in Component.onCompleted would persist whatever the properties
+        // happened to read at load time - which turns a temporarily unreadable config
+        // group into permanently reset settings.
         onArrangementChanged: {
-            Plasmoid.configuration.arrangement = arrangement;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.arrangement = arrangement;
+            }
         }
 
         onAlignmentChanged: {
-            Plasmoid.configuration.alignment = alignment;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.alignment = alignment;
+            }
         }
 
         onPreviewsChanged: {
-            Plasmoid.configuration.previews = previews;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.previews = previews;
+            }
         }
 
         onLockedChanged: {
-            if (!lockedByKiosk) {
+            if (!lockedByKiosk && !folderViewLayerComponent._loadingConfig) {
                 Plasmoid.configuration.locked = locked;
             }
         }
 
         onSortModeChanged: {
-            Plasmoid.configuration.sortMode = sortMode;
+            // org.kde.trans: picking a real sort order deactivates the use-count
+            // ranking, because the native model sorting has priority over it - only
+            // "Unsorted" lets the fence order its icons by itself.
+            if (sortMode !== -1 && iconState.sortMostUsed
+                && !folderViewLayerComponent.applyingMostUsedSort) {
+                mostUsedAction.checked = false;
+                iconState.sortMostUsed = false;
+                Plasmoid.configuration.sortMostUsed = "";
+            }
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.sortMode = sortMode;
+            }
         }
 
         onSortDescChanged: {
-            Plasmoid.configuration.sortDesc = sortDesc;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.sortDesc = sortDesc;
+            }
         }
 
         onSortDirsFirstChanged: {
-            Plasmoid.configuration.sortDirsFirst = sortDirsFirst;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.sortDirsFirst = sortDirsFirst;
+            }
         }
 
         onIconSizeChanged: {
-            Plasmoid.configuration.iconSize = iconSize;
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.iconSize = iconSize;
+            }
         }
 
         Component.onCompleted: {
@@ -226,7 +266,55 @@ FocusScope {
         }
 
         function onPositionsChanged() {
-            folderView.positions = getPositions();
+            // org.kde.trans: `positions` in the applet's General group is written by the
+            // C++ Folder.Positioner itself (JSON keyed by screen resolution) - the QML
+            // Positioner in this Plasma version has no `positions` property, so assigning
+            // to folderView.positions here would only raise a TypeError on every save.
+        }
+    }
+
+    // org.kde.trans: the in-memory store for everything kept per icon (manual order,
+    // use counters). It is read from the configuration once per plasmashell session
+    // and wiped from disk again straight away - see ui/IconState.qml.
+    IconState {
+        id: iconState
+        config: Plasmoid.configuration
+    }
+
+    // org.kde.trans: the use-count ranking lives next to the "Icons" submenu at the
+    // root of the context menu. It cannot go inside the native "Sort By" submenu:
+    // ViewPropertiesMenu builds that QMenu in C++ and QMenu::actions() is not
+    // invokable from QML, so the submenu can neither be enumerated nor addressed.
+    PlasmaCore.Action {
+        id: mostUsedAction
+
+        text: i18n("Sort by Most Used")
+        icon.name: "view-sort-descending"
+        checkable: true
+
+        onToggled: {
+            if (lockedByKiosk || folderViewLayerComponent._loadingConfig) {
+                return;
+            }
+            iconState.sortMostUsed = checked;
+            Plasmoid.configuration.sortMostUsed = checked ? "true" : "";
+
+            // Ranking only has priority over the built-in sorting while that sorting is
+            // "Unsorted", so switching here also switches the menu; the previous mode is
+            // remembered and put back when the option is turned off again.
+            folderViewLayerComponent.applyingMostUsedSort = true;
+            if (checked) {
+                Plasmoid.configuration.mostUsedPrevSort = String(viewPropertiesMenu.sortMode);
+                viewPropertiesMenu.sortMode = -1;
+            } else {
+                var prev = parseInt(Plasmoid.configuration.mostUsedPrevSort, 10);
+                viewPropertiesMenu.sortMode =
+                    (prev === prev && prev !== -1) ? prev : 0 /* Name */;
+                Plasmoid.configuration.mostUsedPrevSort = "";
+            }
+            folderViewLayerComponent.applyingMostUsedSort = false;
+
+            folderView.applyPolicy();
         }
     }
 
@@ -241,9 +329,14 @@ FocusScope {
 
         focus: true
         isRootView: true
+        iconState: iconState
 
         url: Plasmoid.configuration.url
-        locked: (Plasmoid.configuration.locked || !isContainment || lockedByKiosk)
+        // org.kde.trans: do not force-lock a plain (non-containment) applet - the
+        // positioner persists icon positions in the applet's own config group, so manual
+        // reordering works here too and is only disabled by "Lock Icons" or kiosk.
+        locked: (Plasmoid.configuration.locked || lockedByKiosk)
+        positionerApplet: Plasmoid
         filterMode: Plasmoid.configuration.filterMode
         filterPattern: Plasmoid.configuration.filterPattern
         filterMimeTypes: Plasmoid.configuration.filterMimeTypes
@@ -253,7 +346,10 @@ FocusScope {
         layoutDirection: (Plasmoid.configuration.alignment === 0) ? Qt.LeftToRight : Qt.RightToLeft
 
         onSortModeChanged: {
-            Plasmoid.configuration.sortMode = sortMode;
+            // org.kde.trans: suppressed during the initial restore, see _loadingConfig.
+            if (!folderViewLayerComponent._loadingConfig) {
+                Plasmoid.configuration.sortMode = sortMode;
+            }
         }
 
         // onPositionsChanged: {
@@ -294,7 +390,7 @@ FocusScope {
             width: parent.width
             height: active ? labelHeight : 0
 
-            visible: active
+            visible: plasmoid.configuration.showTitle? active : false
 
             property Item windowPin: null
             property Item homeButton: null
@@ -426,6 +522,9 @@ FocusScope {
             Plasmoid.contextualActions.push(modelAction)
             if (actionName === "newMenu") {
                 Plasmoid.contextualActions.push(viewPropertiesAction)
+                // org.kde.trans: pushed in the same pass as the "Icons" entry, which is
+                // the moment the Plasma menu adaptor picks the list up.
+                Plasmoid.contextualActions.push(mostUsedAction)
             }
         }
 
@@ -433,5 +532,22 @@ FocusScope {
 
         Plasmoid.contextualActionsAboutToShow.connect(updateContextualActions);
         Plasmoid.contextualActionsAboutToShow.connect(folderView.model.clearSelection);
+
+        // org.kde.trans: pull the per-icon state of this session out of the
+        // configuration and immediately drop the on-disk copy again. Everything that
+        // survives a remount or a vanished share does so from memory now; after a
+        // restart an icon that is no longer remembered simply sorts as a new one.
+        iconState.load(Plasmoid.configuration);
+        mostUsedAction.checked = iconState.sortMostUsed;
+
+        Qt.callLater(folderView.applyPolicy);
+
+        // org.kde.trans: from here on every change is a real user action, so the
+        // configuration write-back handlers are enabled. The flag deliberately stays
+        // set until the last load-time write above: writing `checked` on a QAction
+        // emits toggled() synchronously, and that handler reaches into libfolderplugin,
+        // whose menu actions are still being constructed while this component is being
+        // finalized - dereferencing them there segfaults plasmashell.
+        _loadingConfig = false;
     }
 }

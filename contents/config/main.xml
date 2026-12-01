@@ -33,7 +33,36 @@
       <default>true</default>
     </entry>
 
-    <entry name="positions" type="StringList" hidden="true">
+    <!-- org.kde.trans: written by the C++ Folder.Positioner as one JSON string keyed by
+         screen resolution; declared here so the key is documented and preserved. -->
+    <entry name="positions" type="String" hidden="true">
+        <default></default>
+    </entry>
+
+    <!-- org.kde.trans: written by the C++ Folder.Positioner next to `positions`, it holds
+         the per-URL position overrides. Declared here so the key is documented and can be
+         wiped together with the other per-icon state at session start. -->
+    <entry name="changedPositions" type="String" hidden="true">
+        <default></default>
+    </entry>
+
+    <!-- org.kde.trans: per-icon state, kept in memory for the whole plasmashell session and
+         wiped from disk as soon as it has been read (see ui/IconState.qml). All of them hold
+         JSON, therefore String and never StringList - a comma would split the value. -->
+    <entry name="manualOrder" type="String" hidden="true">
+        <label>Manual icon order, as a JSON array of URLs.</label>
+        <default></default>
+    </entry>
+    <entry name="useCounts" type="String" hidden="true">
+        <label>How often each icon was opened, as a JSON object of URL to count.</label>
+        <default></default>
+    </entry>
+    <entry name="sortMostUsed" type="String" hidden="true">
+        <label>true when the view is ranked by use count instead of by the manual order.</label>
+        <default></default>
+    </entry>
+    <entry name="mostUsedPrevSort" type="String" hidden="true">
+        <label>the built-in sort mode that was active before "Sort by Most Used" took over, restored when it is turned off.</label>
         <default></default>
     </entry>
 
@@ -146,6 +175,11 @@
       <default>true</default>
     </entry>
     
+<entry name="showTitle" type="Bool">
+      <label> Show the title</label>
+      <default>true</default>
+    </entry>
+    
     <entry name="warningHidden" type="Bool">
       <label> Should it show a message when icons are hidden</label>
       <default>true</default>
@@ -153,12 +187,12 @@
 
     <entry name="userdefinedback" type="Bool">
       <label>.</label>
-      <default>false</default>
+      <default>true</default>
     </entry>
     
     <entry name="usethemebackcolor" type="Bool">
       <label>.</label>
-      <default>true</default>
+      <default>false</default>
     </entry>
     
     <entry name="dolphin" type="Bool">
@@ -176,12 +210,12 @@
     
     <entry name="usercolor" type="String">
       <label>.</label>
-      <default>gray</default>
+      <default>#000000</default>
     </entry>
     
     <entry name="opacityslider" type="Int">
       <label>..</label>
-      <default>50</default>
+      <default>30</default>
     </entry>
     
     <entry name="forcerefresh" type="Bool">

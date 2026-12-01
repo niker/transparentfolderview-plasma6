@@ -55,6 +55,162 @@ Item {
         }
     }
 
+    // org.kde.trans: Plasma only renders a *.desktop file as an application when its own
+    // KFileItem::checkDesktopFile() accepts it. Link entries, trash:/ shortcuts and entries
+    // that are symlinks into ~/.local/share/applications fall back to the literal file name,
+    // so we resolve Name/Icon from the file ourselves in exactly that case.
+    function rawDisplay() {
+        return main.blank ? "" : model.display;
+    }
+
+    function fileNameOf(urlString) {
+        if (!urlString) {
+            return "";
+        }
+
+        let path = urlString;
+        const hash = path.indexOf("#");
+
+        if (hash !== -1) {
+            path = path.substring(0, hash);
+        }
+
+        if (path.endsWith("/")) {
+            path = path.slice(0, -1);
+        }
+
+        const slash = path.lastIndexOf("/");
+
+        return (slash === -1) ? path : path.substring(slash + 1);
+    }
+
+    function desktopEntryText(urlString) {
+        try {
+            const xhr = new XMLHttpRequest();
+            // synchronous on purpose: desktop-sized text files, resolved once per delegate
+            xhr.open("GET", urlString, false);
+            xhr.send();
+
+            if (xhr.status !== 0 && xhr.status !== 200) {
+                return "";
+            }
+
+            return xhr.responseText;
+        } catch (e) {
+            return "";
+        }
+    }
+
+    // strips the backslash escapes of the freedesktop entry format
+    function unescapeEntryValue(value) {
+        return value.replace(/\\(.)/g, (match, ch) => {
+            switch (ch) {
+            case "s": return " ";
+            case "n": return "\n";
+            case "t": return "\t";
+            case "r": return "\r";
+            case "\\": return "\\";
+            default: return match;
+            }
+        });
+    }
+
+    // returns ({ name: "", icon: "" }) when the entry carries nothing usable
+    function parseDesktopEntry(text) {
+        const found = { name: "", icon: "" };
+
+        if (!text) {
+            return found;
+        }
+
+        const locale = Qt.locale();
+        const langs = [locale.name, locale.name.split("_")[0]].filter((v, i, a) => v && a.indexOf(v) === i);
+        const wanted = {};
+
+        for (let i = 0; i < langs.length; ++i) {
+            wanted["Name[" + langs[i] + "]"] = "name";
+            wanted["Icon[" + langs[i] + "]"] = "icon";
+        }
+
+        let inMainGroup = false;
+        const lines = text.split(/\r?\n/);
+
+        for (let i = 0; i < lines.length; ++i) {
+            const line = lines[i].trim();
+
+            if (line.startsWith("[")) {
+                inMainGroup = (line === "[Desktop Entry]");
+                continue;
+            }
+
+            if (!inMainGroup || !line) {
+                continue;
+            }
+
+            const eq = line.indexOf("=");
+
+            if (eq === -1) {
+                continue;
+            }
+
+            const key = line.substring(0, eq).trim();
+            const value = line.substring(eq + 1).trim();
+
+            if (!value) {
+                continue;
+            }
+
+            if (key === "Name") {
+                if (!found.name) {
+                    found.name = unescapeEntryValue(value);
+                }
+            } else if (key === "Icon") {
+                if (!found.icon) {
+                    found.icon = unescapeEntryValue(value);
+                }
+            } else if (wanted[key] !== undefined) {
+                found[wanted[key]] = unescapeEntryValue(value);
+            }
+        }
+
+        return found;
+    }
+
+    function itemUrlString() {
+        if (main.blank || model.url === undefined || model.url === null) {
+            return "";
+        }
+
+        return model.url.toString();
+    }
+
+    // resolved once per delegate - the file cannot change without the item being re-created
+    property string entryUrl: itemUrlString()
+    property var desktopEntry: (entryUrl.endsWith(".desktop")
+        && rawDisplay() === fileNameOf(entryUrl))
+        ? parseDesktopEntry(desktopEntryText(entryUrl))
+        : { name: "", icon: "" }
+
+    property string displayName: (desktopEntry.name !== "") ? desktopEntry.name : rawDisplay()
+
+    // Icon of the entry. `model.decoration` is what the stock delegate hands to the
+    // icon item - in this Plasma build it is a QIcon, not an icon name, so it must be
+    // passed through untouched: flattening it to a string (or to "") leaves the icon
+    // empty. Only for a *.desktop entry that Plasma did not parse do we substitute the
+    // Icon= field of the file, which is a plain name/path and renders fine.
+    function displayIconValue() {
+        if (main.blank) {
+            return "";
+        }
+        if (desktopEntry.icon !== "") {
+            return desktopEntry.icon;
+        }
+        // view-attached delegate model, read exactly like the stock delegate does
+        return model.decoration;
+    }
+
+    property var displayIcon: displayIconValue()
+
     Loader {
         id: loader
 
@@ -82,6 +238,15 @@ Item {
             id: impl
 
             anchors.fill: parent
+
+            // org.kde.trans: the box this delegate really paints into (the picture and
+            // its label), in coordinates of the cell. A grid cell is padded and taller
+            // than that box; the folder view uses this to decide what a drop was aimed
+            // at, so that the dead strip of a cell does not behave like the icon.
+            readonly property rect visualRect: frameLoader
+                ? main.mapFromItem(frameLoader, 0, 0,
+                    frameLoader.width, frameLoader.height)
+                : Qt.rect(0, 0, main.width, main.height)
 
             property bool blank: model.blank
             property bool selected: model.blank ? false : model.selected
@@ -175,8 +340,8 @@ Item {
                 onContainsMouseChanged:  {
                     if (containsMouse && !model.blank) {
                         if (toolTip.active) {
-                            toolTip.icon = model.decoration;
-                            toolTip.mainText = model.display;
+                            toolTip.icon = main.displayIcon;
+                            toolTip.mainText = main.displayName;
 
                             if (model.size !== undefined) {
                                 toolTip.subText = model.type + "\n" + model.size;
@@ -302,7 +467,8 @@ Item {
 
                     animated: false
 
-                    source: model.decoration
+                    // org.kde.trans: fall back to the Icon field of an unparsed .desktop entry
+                    source: main.displayIcon
                 }
 
                 PlasmaExtras.ShadowedLabel {
@@ -362,7 +528,7 @@ Item {
                     renderShadow: (!editor || editor.targetItem !== main) && !root.useListViewMode
                     opacity: model.isHidden ? 0.6 : 1
 
-                    text: main.nameWrapped
+                    text: main.displayName
                     font.italic: model.isLink
                     wrapMode: (maximumLineCount === 1) ? Text.NoWrap : Text.Wrap
                     horizontalAlignment: Text.AlignHCenter

@@ -68,6 +68,649 @@ FocusScope {
 
     property int previouslySelectedItemIndex: -1
 
+    // org.kde.trans: per-icon state for the Fences-style layout (manual order and
+    // use counters), owned by FolderViewLayer and kept in memory for the whole
+    // plasmashell session. See ui/IconState.qml.
+    property var iconState: null
+
+    // org.kde.trans: turning the ranking on (or off), and opening an icon, have to
+    // re-rank right away. The native model only reacts to sortMode changes and
+    // `iconState` is bound once, so a property-change handler on it never fires -
+    // IconState emits its own signal instead.
+    Connections {
+        target: main.iconState
+
+        function onChanged() {
+            // The first emission is iconState.load() during startup; the listing is
+            // not populated then and every later pass starts on its own anyway.
+            if (!folderViewCompleted) {
+                return;
+            }
+            settlePolicy();
+        }
+    }
+
+    property bool folderViewCompleted: false
+
+    // Re-ranks the view a moment after an icon was opened, so that the "Most
+    // used" mode can settle without twitching on every click.
+    // org.kde.trans: applyOrder() with no argument is a no-op - it rebuilds the
+    // current order and reports no change. The ranking has to go through the
+    // policy, which is what reads the use counters.
+    Timer {
+        id: rankTimer
+        interval: Kirigami.Units.humanMoment
+        onTriggered: settlePolicy()
+    }
+
+    // The URL of the item shown at view index `viewIndex`, as a string.
+    // org.kde.trans: FolderModel has no urlForIndex() - that method belongs to
+    // PlacesModel (placesmodel.h), so asking the model for it yields a TypeError and
+    // an empty list. The delegate already resolves the same value from `model.url`
+    // (its own `entryUrl`), which is exactly what Positioner.indexForUrl() accepts.
+    function delegateUrl(viewIndex) {
+        var item = gridView.itemAtIndex(viewIndex);
+        if (!item || item.blank === true) {
+            return "";
+        }
+        var u = item.entryUrl;
+        if (u === undefined || u === null) {
+            return "";
+        }
+        u = String(u);
+        return (u === "undefined") ? "" : u;
+    }
+
+    // The box a delegate really paints into: the cell of a grid is taller than the
+    // picture plus its label, and it is padded, so testing the whole cell made the
+    // reorder zones look tiny - a drop in the dead strip under a label still counted
+    // as "on the icon". Falls back to the cell when the delegate cannot say.
+    function visualRectOf(item) {
+        var r = item ? item.visualRect : undefined;
+        return (r === undefined || r === null) ? Qt.rect(item.x, item.y, item.width,
+            item.height) : r;
+    }
+
+    // True when the point (cx, cy) lies inside the painted box of `item`.
+    function inVisualRect(item, cx, cy) {
+        var r = visualRectOf(item);
+        return (cx >= r.x && cx < r.x + r.width
+                && cy >= r.y && cy < r.y + r.height);
+    }
+
+    // The grid slot whose painted icon covers the point (cx, cy), given in coordinates
+    // of gridView.contentItem. -1 when the point falls in the space between icons or
+    // outside the view: only realized delegates are considered, which is exactly what
+    // the user can aim at.
+    function slotAtPoint(cx, cy) {
+        for (var k = 0; k < gridView.count; ++k) {
+            var item = gridView.itemAtIndex(k);
+            if (!item || item.blank === true) {
+                continue;
+            }
+            if (inVisualRect(item, cx, cy)) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    // Where a drop on the icon in slot `slot` belongs: 0 = before it, 1 = on top of
+    // it (no reorder - let Plasma open the file with the icon), 2 = after it. The
+    // hovered cell is split along the axis the icons flow in, so aiming for the narrow
+    // gap between two icons is enough to reorder instead of launching.
+    function thirdForDrop(item, cx, cy, horizontal) {
+        var r = visualRectOf(item);
+        var rel = horizontal ? (cx - r.x) / Math.max(1, r.width)
+                             : (cy - r.y) / Math.max(1, r.height);
+        // The two reorder zones are deliberately wider than the "open it" zone: the
+        // delegate cell is broader than the picture inside it, so a plain third felt
+        // like a narrow stripe while the middle - which triggers Plasma's native file
+        // action - covered most of the icon.
+        if (rel < 0.45) {
+            return 0;
+        }
+        return (rel > 0.55) ? 2 : 1;
+    }
+
+    // A debug list of the rows the model currently reports as selected, as
+    // "slot:row:name" - the delegate highlight follows exactly this state.
+    function selectedList(tag) {
+        var s = "";
+        for (var i = 0; i < gridView.count; ++i) {
+            var item = gridView.itemAtIndex(i);
+            if (!item || item.blank === true) {
+                continue;
+            }
+            var row = positioner.map(item.index);
+            if (dir.isSelected(row)) {
+                s += " " + i + ":" + row + ":"
+                   + String(item.entryUrl).split("/").pop();
+            }
+        }
+        console.log("[TRANSDBG] " + tag + " sel=" + s);
+        return s;
+    }
+
+    // org.kde.trans: a *policy* pass (the "Most used" re-rank, or the manual-order
+    // restore) is not a drag - nobody grabbed an icon whose new slot should stay
+    // highlighted. Positioner::move() returns the landing slot and applyOrder()
+    // assigns it to gridView.currentIndex, and the currentIndex handler feeds that row
+    // into the model selection, so every re-rank left icons selected after a shuffle
+    // that was really the fence's own doing. The user asked for nothing to be selected
+    // when the ranking moves things, which is also what clicking empty desktop does:
+    // the containment's own mouse handler sets currentIndex to -1 and clears the
+    // selection.
+    function clearSelectionEntirely() {
+        gridView.currentIndex = -1;
+        dir.clearSelection();
+    }
+
+    // After a manual reorder only the dragged icon stays selected. The native drop
+    // handler marks every row it touched as selected, which left both swapped icons
+    // highlighted.
+    function normalizeSelection(url) {
+        if (url.length === 0) {
+            return;
+        }
+        var row = -1;
+        for (var i = 0; i < gridView.count; ++i) {
+            if (delegateUrl(i) === url) {
+                row = positioner.map(gridView.itemAtIndex(i).index);
+                break;
+            }
+        }
+        // The idiom the containment itself uses when an icon is clicked: wipe the whole
+        // model selection and put one row back. updateSelection(rows, false) reads like
+        // the documented way to un-select a list of rows, but it demonstrably changed
+        // nothing - the journal kept reporting the two rows the drop handler had marked
+        // as selected still selected after every call.
+        dir.clearSelection();
+
+        if (row !== -1) {
+            dir.setSelected(row);
+        }
+
+        console.log("[TRANSDBG] NORM row=" + row);
+        selectedList("NORM-after");
+    }
+
+    // Slot index to hand to IconState.moveInOrder(), which splices the entry out and
+    // re-inserts it at the index the list must have afterwards. The source slot still
+    // holds the dragged icon, so every target behind it has to shift down by one.
+    function insertIndexForTarget(from, slot, edge) {
+        var target = (edge === 0) ? slot : slot + 1;
+        return (slot > from) ? target - 1 : target;
+    }
+
+    // The realized, non-blank delegates as { slot, url } pairs, in the order the
+    // positioner currently lays them out. `slot` is the *grid* index - the number
+    // Positioner::move() speaks - while the position in the list is the compact
+    // index of the item among the real ones. The two are only the same while the
+    // stored grid has no hole: rowCount() is lastRow()+1, so one blank cell in the
+    // middle makes gridView.count larger than the number of items and every compact
+    // index behind the hole sits left of its slot. Feeding compact indices to
+    // move() was what landed a hop two slots away from where it was asked for.
+    function collectSlots() {
+        var entries = [];
+        for (var i = 0; i < gridView.count; ++i) {
+            var u = delegateUrl(i);
+            if (u.length > 0) {
+                entries.push({ slot: i, url: u });
+            }
+        }
+        return entries;
+    }
+
+    // The URLs shown by the view, in the order the positioner currently lays them out.
+    function collectUrls() {
+        var urls = [];
+        var entries = collectSlots();
+        for (var i = 0; i < entries.length; ++i) {
+            if (urls.indexOf(entries[i].url) === -1) {
+                urls.push(entries[i].url);
+            }
+        }
+        return urls;
+    }
+
+    // True when `urls` is known to be the whole folder, so that state of anything
+    // missing from it may really be dropped. A GridView only realizes the delegates
+    // inside its viewport (cacheBuffer helps but does not promise anything) and the
+    // model may still be listing, so "the view shows 3 of 4" and "the folder has 3
+    // items" look identical from here. Both save sites used to trust the view alone,
+    // which is what kept shrinking manualOrder on disk by one icon per start.
+    function listingIsComplete(urls) {
+        if (!viewIsSettled()) {
+            return false;
+        }
+        // FolderModel::Status: Ready = 0, Listing = 1 (see positioner.cpp, which
+        // defers every move while status() == Listing). A model that is still
+        // listing simply has not told us about the tail of the folder yet.
+        try {
+            if (typeof dir.status === "number" && dir.status !== 0) {
+                return false;
+            }
+        } catch (err) {
+            // No status exposed: fall through to the counts below.
+        }
+        try {
+            if (typeof dir.count === "number" && Number.isFinite(dir.count)
+                && dir.count > urls.length) {
+                return false;
+            }
+        } catch (err) {
+        }
+        return true;
+    }
+
+    // True once every real (non-blank) item of the view has a delegate, i.e. once
+    // collectUrls() can see all of them. A GridView only realises the delegates that
+    // are inside its viewport, so right after a listing or a layout change the count
+    // is short and an order computed from it would drop the tail - which is what left
+    // stale entries behind (a duplicated icon, or an empty cell in the middle).
+    function viewIsSettled() {
+        var wanted = 0;
+        for (var i = 0; i < gridView.count; ++i) {
+            var item = gridView.itemAtIndex(i);
+            if (item && item.blank !== true) {
+                ++wanted;
+            }
+        }
+        // A slot without a realized delegate means the listing is only partly
+        // materialised: comparing just the realised items with collectUrls() made a
+        // two-delegate view of a four-icon folder look complete, and ordering then
+        // rewrote the whole order - and the saved state - from those two icons.
+        for (var k = 0; k < gridView.count; ++k) {
+            if (!gridView.itemAtIndex(k)) {
+                return false;
+            }
+        }
+        return wanted > 0 && collectUrls().length === wanted;
+    }
+
+    // Rewrites the grid so that it is a dense sequence: item i always sits in slot
+    // i, there are never empty cells in the middle. The C++ positioner stores the
+    // sparse grid it was given, so this is what turns it back into a list.
+    //
+    // The stored shape is decided by Positioner (positioner.cpp):
+    //   positions = { "<WxH>": [numStripes, perStripe,
+    //                            url, stripe, pos, url, stripe, pos, ...] }
+    // headerSize 2, bucketSize 3 (PositionsConstants), the key of each bucket is the
+    // string form of FolderModel::UrlRole - exactly what delegateUrl() returns - and
+    // stripe/pos are derived from the *view* index with perStripe. Anything else
+    // (a list of strings, a count header, col/row tuples) fails the size check in
+    // loadAndApplyPositionsConfig(), which then resets the header and applies no
+    // order at all - that is why the manual order was never restored.
+    function writeCompactPositions() {
+        if (!positioner.applet) {
+            return;
+        }
+        var cfg = positioner.applet.configuration;
+        if (!cfg) {
+            return;
+        }
+
+        // perStripe must be the value the positioner itself uses, because it is what
+        // turns a view index into (stripe, pos) and what the header advertises.
+        var perStripe = positioner.perStripe;
+        if (!(perStripe > 0)) {
+            return;
+        }
+
+        var urls = collectUrls();
+        var n = urls.length;
+        if (n < 1) {
+            return;
+        }
+
+        var list = [String(1 + Math.floor((n - 1) / perStripe)), String(perStripe)];
+        for (var i = 0; i < n; ++i) {
+            list.push(urls[i], String(Math.floor(i / perStripe)), String(i % perStripe));
+        }
+
+        var res = resolutionKey();
+        if (res.length === 0) {
+            // Without the resolution the C++ positioner cannot read the grid back,
+            // so writing it under a made-up key would only add noise.
+            return;
+        }
+
+        var all = {};
+        try {
+            var old = cfg.positions;
+            if (typeof old === "string" && old.indexOf("{") === 0) {
+                old = JSON.parse(old);
+            } else {
+                old = null; // a value written in an older, unreadable shape
+            }
+            if (old && typeof old === "object") {
+                for (var key in old) {
+                    var v = old[key];
+                    if (key !== res && v instanceof Array && v.length >= 2
+                        && (v.length - 2) % 3 === 0) {
+                        all[key] = v;
+                    }
+                }
+            }
+        } catch (err) {
+        }
+        all[res] = list;
+        cfg.positions = JSON.stringify(all);
+    }
+
+    // Moves rows until the view matches `desired` (a list of URLs), using only
+    // pairwise swaps. See applyOrder() for why single moves are unusable.
+    function applyOrder(desired) {
+        if (!positioner.enabled || !positioner.applet) {
+            return;
+        }
+        var slots = collectSlots();
+        var urls = [];
+        for (var s0 = 0; s0 < slots.length; ++s0) {
+            urls.push(slots[s0].url);
+        }
+        var n = urls.length;
+        if (n < 2) {
+            return;
+        }
+
+        var list = urls.slice();
+        var target = [];
+        var used = {};
+        if (desired && desired.length) {
+            for (var d = 0; d < desired.length; ++d) {
+                if (list.indexOf(desired[d]) !== -1 && !used[desired[d]]) {
+                    target.push(desired[d]);
+                    used[desired[d]] = true;
+                }
+            }
+        }
+        for (var k = 0; k < n; ++k) {
+            if (!used[list[k]]) {
+                target.push(list[k]);
+            }
+        }
+
+        // Positioner::move() (positioner.cpp:404) treats its list as pairs of
+        // (from, to) proxy *slots*. A pair swaps cleanly only when both of its slots
+        // also appear among the "from"s of the same call: the shove branch
+        // `if (!fromIndices.contains(to) && !isBlank(to))` is what turns a one-sided
+        // move into an icon that disappears, and KDE's own autotests show move({1,2,2,1})
+        // as an exact swap while move({0,10}) leaves a blank behind. updateMaps() is a
+        // plain insert of proxy->source, so a pair whose two slots are both listed as
+        // "from"s simply exchanges the two rows - and any number of *disjoint* pairs can
+        // therefore go into one call: every pair's slots stay in fromIndices, no pair
+        // touches a slot another pair already claimed, and the whole batch lands in one
+        // layout pass instead of one swap per 120 ms. A slot may take part in at most
+        // one pair per pass, which is what `used` below enforces; the rest converge on
+        // the next pass.
+        var moves = [];
+        var current = list.slice();
+        var usedSlots = {};
+        for (var i2 = 0; i2 < n; ++i2) {
+            if (current[i2] === target[i2]) {
+                continue;
+            }
+            var from = current.indexOf(target[i2]);
+            if (from <= i2) {
+                continue;
+            }
+            var slotTo = slots[i2].slot;
+            var slotFrom = slots[from].slot;
+            if (slotTo === slotFrom || usedSlots[slotTo] || usedSlots[slotFrom]) {
+                // A slot already scheduled in this call, or a source that is not a
+                // real grid slot: leave it to the next pass rather than risk a
+                // one-sided move.
+                continue;
+            }
+            usedSlots[slotTo] = true;
+            usedSlots[slotFrom] = true;
+            moves.push(slotTo, slotFrom, slotFrom, slotTo);
+            var tmp = current[i2];
+            current[i2] = current[from];
+            current[from] = tmp;
+        }
+
+        var changed = false;
+        if (moves.length) {
+            iconState.reordering = true;
+            try {
+                gridView.currentIndex = positioner.move(moves);
+                changed = true;
+            } catch (err) {
+            }
+            iconState.reordering = false;
+        }
+
+        // Always rewrite, even when the order was already right: the stored grid
+        // may still be a sparse one from before.
+        gridView.forceLayout();
+        writeCompactPositions();
+        return changed;
+    }
+
+    // Applies the policy of the current mode: ranked by use count, or by the
+    // manual order, with unknown items appended at the end.
+    // Waits until the view has really realized every delegate before re-ranking.
+    // A GridView only creates delegates for the visible area and only after a
+    // layout pass, so collectUrls() is often shorter than the model right after a
+    // listing; ordering then compares lists of different lengths and does nothing.
+    // org.kde.trans: the resolution key Positioner uses for its `positions` map is
+    // "<floor(w)>x<floor(h)>" of FolderModel::screenGeometry (positioner.cpp:
+    // updateResolution()). It must be taken from the model and not from the QML
+    // context root: inside this file `root` is the *containing* applet (main.qml),
+    // whose screenGeometry can differ from - or be missing next to - the one the
+    // C++ side keys its grid by, which would leave the saved order under a key
+    // nobody ever loads.
+    function resolutionKey() {
+        var candidates = [dir.screenGeometry, main.screenGeometry, Plasmoid.screenGeometry];
+        for (var i = 0; i < candidates.length; ++i) {
+            var g = candidates[i];
+            if (g && Number.isFinite(g.width) && Number.isFinite(g.height)
+                && g.width >= 1 && g.height >= 1) {
+                return Math.floor(g.width) + "x" + Math.floor(g.height);
+            }
+        }
+        return "";
+    }
+
+    // org.kde.trans: declared on `main`, NOT on `root`. In this file `root` is the
+    // outer applet object, and assigning an unknown property to it raises
+    // "Cannot assign to non-existent property" which aborts settlePolicy() before
+    // policyTimer.restart() - that silently disabled every reordering pass.
+    property int policyTries: 0
+
+    // How many single swaps the current settling run has already performed. Bounds
+    // the converge loop in applyPolicy() so a positioner that never settles cannot
+    // spin the timer forever.
+    property int policySwaps: 0
+
+    function settlePolicy() {
+        main.policyTries = 0;
+        main.policySwaps = 0;
+        policyTimer.restart();
+    }
+
+    // The icon of the last manual reorder, and how often its selection has been
+    // re-asserted since then.
+    property string lastMovedUrl: ""
+    property int normTries: 0
+
+    // org.kde.trans: true while the bounded window below should leave *nothing*
+    // selected (a ranking reshuffle) instead of re-asserting the dragged icon.
+    property bool clearingSelection: false
+
+    // How many times the window below has dropped a selection. The two variants need
+    // different lengths, so they get their own counters: re-asserting *one* row after a
+    // manual drop wins after a few hundred ms, while dropping a *whole* selection has to
+    // outlast every pass of a ranking reshuffle.
+    property int clearTries: 0
+
+    // The native drop handler selects every row it touched, and it runs after our own
+    // cleanup: the journal showed the two swapped icons being re-selected roughly
+    // 400 ms after the drop had left exactly one icon selected. Clearing the stale
+    // rows once therefore loses to C++, so the single selection is re-asserted for a
+    // short bounded window - long enough for the last word to be ours, short enough
+    // not to fight a click the user makes right after the drop.
+    Timer {
+        id: normTimer
+        interval: 150
+        repeat: true
+        onTriggered: {
+            ++main.normTries;
+            // An empty url makes normalizeSelection() clear the model selection and
+            // put no row back - the "nothing selected" variant of the same window.
+            if (main.clearingSelection) {
+                ++main.clearTries;
+                main.clearSelectionEntirely();
+                // Positioner::move() ends with m_folderModel->updateSelection(sourceRows,
+                // true), and a re-rank is a chain of these passes spread over hundreds of
+                // ms, so the fixed 5-try window expired while later passes were still
+                // selecting - that is why both moved icons stayed highlighted. Keep dropping
+                // the selection while the settling loop is still running, plus a short grace
+                // period for the selection made by its very last move().
+                if (!policyTimer.running && main.clearTries >= 8) {
+                    main.clearingSelection = false;
+                    normTimer.stop();
+                    return;
+                }
+            } else {
+                normalizeSelection(main.lastMovedUrl);
+            }
+
+            if (main.normTries >= 5 && !main.clearingSelection) {
+                normTimer.stop();
+            }
+        }
+    }
+
+    Timer {
+        id: policyTimer
+        // Each pass now performs a whole batch of disjoint swaps, so the passes only
+        // need to be spaced far enough apart for the delegates to re-lay out.
+        interval: 30
+        onTriggered: {
+            if (viewIsSettled()) {
+                applyPolicy();
+                return;
+            }
+            if (main.policyTries < 25) {
+                ++main.policyTries;
+                policyTimer.restart();
+            }
+            // Reaching the retry limit means the view never realised every delegate.
+            // Applying the policy to a partial listing is what corrupts the order and
+            // the saved state, so give up instead - the C++ positioner already loaded
+            // the stored grid on its own.
+        }
+    }
+
+    function applyPolicy() {
+        var changed = false;
+
+        if (!iconState || !iconState.ready || !positioner.enabled) {
+            return;
+        }
+        // Every delegate must exist: a partial list would be taken for the whole
+        // folder and reorder - and re-save - everything from it.
+        if (!viewIsSettled()) {
+            return;
+        }
+        var urls = collectUrls();
+        if (urls.length < 2) {
+            return;
+        }
+
+        if (iconState.sortMostUsed) {
+            // Nothing has been opened in this session yet: there is no ranking to
+            // apply, and handing the list to an ordering pass is what made the icons
+            // shuffle for no reason.
+            var anyUse = false;
+            for (var ui = 0; ui < urls.length; ++ui) {
+                if (iconState.useCount(urls[ui]) > 0) {
+                    anyUse = true;
+                    break;
+                }
+            }
+            if (!anyUse) {
+                return;
+            }
+            // QJSEngine's Array.prototype.sort is not stable, so a comparator that
+            // returns 0 on equal counts could hand back the exact reverse of the list.
+            // The target then differed from the view on every pass, each pass swapped
+            // once and the next pass swapped it back: r2.md and Baldur's Gate 3 traded
+            // places forever. The original position breaks every tie.
+            var pos = {};
+            for (var pi = 0; pi < urls.length; ++pi) {
+                pos[urls[pi]] = pi;
+            }
+            var ranked = urls.slice();
+            ranked.sort(function (a, b) {
+                var ca = iconState.useCount(a);
+                var cb = iconState.useCount(b);
+                if (ca !== cb) {
+                    return cb - ca;
+                }
+                return pos[a] - pos[b];
+            });
+            changed = applyOrder(ranked);
+        } else {
+            iconState.syncOrder(urls);
+            changed = applyOrder(iconState.manualOrder);
+        }
+
+        // A policy shuffle selects the rows it moved (see clearSelectionEntirely());
+        // drop them as soon as the pass has been applied, and keep dropping them for
+        // a short window because the C++ side gets the last word on the model
+        // selection - exactly the race the normTimer window was built for after a
+        // manual drop.
+        if (changed) {
+            main.clearingSelection = true;
+            // Deliberately NOT resetting normTries/clearTries here: a reshuffle is a
+            // chain of these passes, and restarting the counter on every pass is what
+            // kept the window permanently open - it then cleared the selection of any
+            // manual drop that happened to land in the middle of it.
+            main.clearSelectionEntirely();
+            normTimer.restart();
+        }
+
+        // Every pass performs exactly one swap (the move pair stock uses), so a
+        // permutation deeper than one swap needs more passes. Schedule the next one as
+        // soon as the delegates have re-laid out; it stops by itself because each pass
+        // fixes one more slot and reports changed=false once the order is right.
+        if (changed) {
+            if (main.policySwaps < 200) {
+                ++main.policySwaps;
+                policyTimer.restart();
+            }
+        } else {
+            main.policySwaps = 0;
+            // The permutation is in place; let the clearing window run its remaining
+            // tries so the selection made by the last move() is dropped as well.
+        }
+    }
+
+    // org.kde.trans: remembers that an icon was opened, for the "Most used" mode.
+    function noteUseViewIndex(viewIndex) {
+        if (!iconState || !iconState.ready) {
+            return;
+        }
+        var u = delegateUrl(viewIndex);
+        if (u.length > 0) {
+            iconState.noteUse(u);
+        }
+        if (iconState.sortMostUsed) {
+            rankTimer.restart();
+        }
+    }
+
+    function noteUseCurrentViewIndex() {
+        if (gridView.currentIndex !== -1) {
+            noteUseViewIndex(gridView.currentIndex);
+        }
+    }
+
     function positionViewAtBeginning() {
         gridView.positionViewAtBeginning();
     }
@@ -453,6 +1096,7 @@ FocusScope {
                 // Single-click mode or list view and single-clicked on the item or
                 // double-click mode and double-clicked on the item: open it
                 if (Qt.styleHints.singleClickActivation || root.useListViewMode || doubleClickInProgress || mouse.source === Qt.MouseEventSynthesizedByQt) {
+                    noteUseCurrentViewIndex();
                     var func = root.useListViewMode && mouse.button === Qt.LeftButton && hoveredItem.isDir ? doCd : dir.run;
                     func(positioner.map(gridView.currentIndex));
                     previouslySelectedItemIndex = gridView.currentIndex;
@@ -557,12 +1201,27 @@ FocusScope {
             id: rubberBandObject
 
             // Folder.RubberBand {
+            // Stock Plasma 6 desktopcontainment styling restored: the fork dropped
+            // these properties, which left a default white sharp-cornered Rectangle.
             Rectangle {
                 id: rubberBand
 
                 width: 0
                 height: 0
                 z: 99999
+
+                SystemPalette {
+                    id: sysPalette
+                    colorGroup: SystemPalette.Active
+                }
+
+                radius: Kirigami.Units.cornerRadius
+                border.color: sysPalette.highlight
+                color: Qt.alpha(border.color, 0.3)
+
+                function intersects(rect) {
+                    return x + width >= rect.x && y + height >= rect.y && rect.x + rect.width >= x && rect.y + rect.height >= y;
+                }
 
                 function close() {
                     opacityAnimation.restart();
@@ -720,6 +1379,12 @@ FocusScope {
 
                 keyNavigationWraps: false
                 boundsBehavior: Flickable.StopAtBounds
+
+                // org.kde.trans: manual ordering needs the URL of *every* row, and a
+                // GridView only realises delegates inside the viewport plus this buffer.
+                // Desktop fences are small; without a buffer the order (and the saved
+                // manualOrder) was computed from the two or three realised delegates.
+                cacheBuffer: 8000
                 focus: true
 
                 PlasmaComponents.ScrollBar.vertical: PlasmaComponents.ScrollBar {
@@ -1007,6 +1672,7 @@ FocusScope {
 
                 function runOrCdSelected() {
                     if (currentIndex !== -1 && dir.hasSelection()) {
+                        noteUseCurrentViewIndex();
                         if (root.useListViewMode && currentItem.isDir) {
                             doCd(positioner.map(currentIndex));
                         } else {
@@ -1265,7 +1931,10 @@ FocusScope {
             usedByContainment: root.isContainment && main.isRootView
             sortDesc: Plasmoid.configuration.sortDesc
             sortDirsFirst: Plasmoid.configuration.sortDirsFirst
-            parseDesktopFiles: (Plasmoid.configuration.url === "desktop:/")
+            // org.kde.trans: this plasmoid always renders a desktop-style folder view
+            // (file:///... rather than desktop:/), so .desktop entries must always be parsed
+            // into applications - name, icon and Exec - like on the stock Plasma desktop.
+            parseDesktopFiles: true
             previews: Plasmoid.configuration.previews
             previewPlugins: Plasmoid.configuration.previewPlugins
             applet: Plasmoid
@@ -1280,27 +1949,40 @@ FocusScope {
                     setSelected(positioner.map(gridView.currentIndex));
                     gridView.contentY = lastPosition.yPosition * gridView.contentHeight;
                 }
+
+                // org.kde.trans: a fresh listing means new or vanished items. Fold the
+                // new ones into the manual order (at the end) and compact the grid, then
+                // drop the state of anything that is gone from the disk copy only.
+                if (root.expanded && iconState && iconState.ready && positioner.enabled) {
+                    settlePolicy();
+                    var listed = collectUrls();
+                    if (positioner.applet && positioner.applet.configuration) {
+                        iconState.save(positioner.applet.configuration, listed,
+                            listingIsComplete(listed));
+                    }
+                }
             }
 
             onMove: (x, y, urls) => {
+                // org.kde.trans: manual reordering is only meaningful while the view is
+                // unsorted and the positioner is live; in sorted modes the layout is
+                // derived from the sort order and must not be overridden.
+                if (!positioner.enabled || dir.locked || !iconState || iconState.reordering) {
+                    return;
+                }
+
                 var rows = (gridView.flow === GridView.FlowLeftToRight);
                 var axis = rows ? gridView.width : gridView.height;
                 var step = rows ? cellWidth : cellHeight;
                 var perStripe = Math.floor(axis / step);
                 var dropPos = mapToItem(gridView.contentItem, x, y);
-                var leftEdge = Math.min(gridView.contentX, gridView.originX);
 
-                var moves = []
-                var itemX = -1;
-                var itemY = -1;
-                var col = -1;
-                var row = -1;
-                var from = -1;
-                var to = -1;
+                var n = gridView.count;
+                var moved = [];
+                var lastUrl = "";
 
                 for (var i = 0; i < urls.length; i++) {
-                    from = positioner.indexForUrl(urls[i]);
-                    to = -1;
+                    var from = positioner.indexForUrl(urls[i]);
 
                     if (from === -1) {
                         continue;
@@ -1312,36 +1994,120 @@ FocusScope {
                         continue;
                     }
 
-                    itemX = dropPos.x + offset.x + (listener.dragX % cellWidth) + (cellWidth / 2);
-                    itemY = dropPos.y + offset.y + (listener.dragY % cellHeight) + gridView.verticalDropHitscanOffset;
+                    var itemX = dropPos.x + offset.x + (listener.dragX % cellWidth) + (cellWidth / 2);
+                    var itemY = dropPos.y + offset.y + (listener.dragY % cellHeight) + gridView.verticalDropHitscanOffset;
 
                     if (gridView.effectiveLayoutDirection === Qt.RightToLeft) {
                         itemX -= (rows ? gridView.contentX : gridView.originX);
                         itemX = (rows ? gridView.width : gridView.contentItem.width) - itemX;
                     }
 
-                    col = Math.floor(itemX / gridView.cellWidth);
-                    row = Math.floor(itemY / gridView.cellHeight);
+                    // org.kde.trans: aim at the icons themselves instead of at an
+                    // imagined grid. The hovered cell is split into thirds along the
+                    // flow axis: left/top third inserts before the icon, right/bottom
+                    // third after it, the middle third is left to Plasma so that the
+                    // file opens with the icon underneath - which is what a drop in the
+                    // middle always meant. Only when nothing was hovered does the plain
+                    // cell arithmetic pick the slot, clamped to the dense sequence.
+                    var hit = slotAtPoint(dropPos.x, dropPos.y);
+                    var edge = 1;
+                    var to = 0;
 
-                    if ((rows ? col : row) < perStripe) {
-                        to = ((rows ? row : col) * perStripe) + (rows ? col : row);
+                    if (hit !== -1) {
+                        edge = thirdForDrop(gridView.itemAtIndex(hit), dropPos.x,
+                            dropPos.y, rows);
 
-                        if (to < 0) {
-                            return;
+                        // Dropped on the icon itself: no reorder, Plasma opens the
+                        // file with the icon underneath.
+                        if (edge === 1) {
+                            continue;
                         }
+                        to = insertIndexForTarget(from, hit, edge);
+                    } else {
+                        var col = Math.floor(itemX / gridView.cellWidth);
+                        var row = Math.floor(itemY / gridView.cellHeight);
+                        to = (row * perStripe) + col;
+                    }
+
+                    if (to < 0) {
+                        to = 0;
+                    }
+                    if (to > n - 1) {
+                        to = n - 1;
                     }
 
                     if (from !== to) {
-                        moves.push(from);
-                        moves.push(to);
+                        // String(): the drop hands over QUrl values. A QUrl object never
+                        // equals the URL strings kept in manualOrder, so the bookkeeping
+                        // silently appended a copy instead of moving the entry - the drop
+                        // then looked like it had no effect at all.
+                        moved.push({ url: String(urls[i]), from: from, to: to });
+                        lastUrl = String(urls[i]);
                     }
                 }
 
-                if (moves.length) {
-                    // Update also the currentIndex, otherwise it
-                    // is not set properly.
-                    gridView.currentIndex = positioner.move(moves);
-                    gridView.forceLayout();
+                if (moved.length) {
+                    iconState.reordering = true;
+
+                    if (!iconState.sortMostUsed) {
+                        for (var m = 0; m < moved.length; ++m) {
+                            iconState.moveInOrder(moved[m].url, moved[m].to);
+                        }
+                    }
+
+                    // "Most used" owns the sequence while it is switched on: the manual
+                    // order must not be rebuilt from a drop here, because the ranking pass
+                    // immediately wants the ranked sequence back. Rebuilding it in both
+                    // places made the two owners fight each other - applyOrder(manualOrder)
+                    // swapped two icons back, the next ranked pass swapped them again, and
+                    // the pair flickered in place about every 150 ms until "Most used" was
+                    // switched off. Both code paths now aim at the same (ranked) target.
+                    if (iconState.sortMostUsed) {
+                        iconState.reordering = false;
+                        settlePolicy();
+                    } else if (viewIsSettled()) {
+                        // Rebuild the whole sequence from scratch instead of applying the
+                        // free-grid moves the positioner would produce - that is what keeps
+                        // the layout gapless. Done synchronously: the journal trail showed
+                        // the drop arriving in onMove and the deferred pass running with
+                        // the view still in its old order, so waiting for policyTimer lost
+                        // the drop.
+                        applyOrder(iconState.manualOrder);
+                        gridView.forceLayout();
+
+                        if (positioner.applet && positioner.applet.configuration) {
+                            var dropped = collectUrls();
+                            iconState.save(positioner.applet.configuration, dropped,
+                                listingIsComplete(dropped));
+                        }
+
+                        iconState.reordering = false;
+
+                        // Follow-up pass once the delegates have really re-laid out; it is
+                        // a no-op when the sequence written above already matches.
+                        settlePolicy();
+                    } else {
+                        // The drop landed while the view was only partly realised (right
+                        // after a listing, or just after a move reset the delegates).
+                        // applyPolicy() runs the same bookkeeping once every delegate
+                        // exists; ordering from a partial list would shuffle the grid and
+                        // persist an order built from a couple of icons.
+                        iconState.reordering = false;
+                        settlePolicy();
+                    }
+                }
+
+                // The C++ drop handler runs after this signal and selects the rows it
+                // moved, so the cleanup has to wait for it.
+                if (moved.length) {
+                    main.lastMovedUrl = lastUrl;
+                    main.normTries = 0;
+                    main.clearTries = 0;
+                    // A real drag: the dragged icon must end up selected, so this path
+                    // takes over from a clearing window that may still be running.
+                    main.clearingSelection = false;
+                    Qt.callLater(normalizeSelection, lastUrl);
+                    normTimer.restart();
                 }
 
                 previouslySelectedItemIndex = -1;
@@ -1351,7 +2117,10 @@ FocusScope {
         Folder.Positioner {
             id: positioner
 
-            enabled: isContainment && sortMode === -1
+            // org.kde.trans: the positioner also persists icon positions for a plain
+            // applet (it writes to the applet's own config group via `applet`), so it is
+            // not limited to containments - only to unsorted views.
+            enabled: isRootView && sortMode === -1
 
             folderModel: dir
 
@@ -1408,5 +2177,7 @@ FocusScope {
         if (backButton === null && root.useListViewMode) {
             backButton = makeBackButton();
         }
+        // org.kde.trans: from here on an IconState change is a real user action.
+        folderViewCompleted = true;
     }
 }
