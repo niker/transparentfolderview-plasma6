@@ -118,6 +118,24 @@ ContainmentItem {
         appletsLayout.defaultItemHeight = appletsLayout.cellHeight * 6;
     }
 
+    // org.kde.trans: TEMPORARY diagnostic (round 7). Logs the fence geometries
+    // exactly as they sit in the configuration file next to the ones the layout
+    // manager actually restored, so a single start tells us whether the 192px
+    // floor is applied while saving or while loading. Remove once known.
+    function dbgGeom(tag) {
+        try {
+            const cfg = Plasmoid.configuration;
+            const key = appletsLayout.configKey;
+            let lines = `TRANS-DBG ${tag}: raw[${key}]=${cfg[key] ?? ""}`;
+            for (const a of Plasmoid.applets) {
+                lines += ` | ${a.pluginId}:${Math.round(a.x)},${Math.round(a.y)},${Math.round(a.width)},${Math.round(a.height)}`;
+            }
+            console.warn(lines);
+        } catch (e) {
+            console.warn(`TRANS-DBG ${tag}: failed: ${e}`);
+        }
+    }
+
     function addLauncher(desktopUrl) {
         if (!isFolder) {
             return;
@@ -335,13 +353,12 @@ ContainmentItem {
             // Sets the containment in edit mode when we go in edit mode as well
             onEditModeChanged: Plasmoid.containment.corona.editMode = editMode;
 
-            // org.kde.trans: stock Plasma clamps a saved fence geometry to
-            // gridUnit*3 (192px here) when it restores it, even though the view
-            // itself happily shrinks to a single row of icons at runtime. That
-            // made a one-row fence come back with a band of empty space above
-            // and below it after every restart. 32px is the floor: small enough
-            // for a tight single row, still big enough that a fence can never
-            // become invisible or impossible to grab.
+            // org.kde.trans: 32px is the floor we want for a restored fence:
+            // small enough for a tight single row of icons, still big enough
+            // that a fence can never become invisible or impossible to grab.
+            // Stock Plasma uses gridUnit*3 here; lowering it did NOT stop a
+            // saved 160px fence from coming back 192px tall, so the clamp we
+            // are chasing is applied somewhere else - see dbgGeom() below.
             minimumItemWidth: 32
             minimumItemHeight: minimumItemWidth
 
@@ -425,6 +442,10 @@ ContainmentItem {
 
             Plasmoid.setInternalAction("configure", configAction)
             updateGridSize();
+
+            dbgGeom("t0");
+            Qt.callLater(() => dbgGeom("later"));
+            Qt.callLater(() => Qt.callLater(() => dbgGeom("later2")));
         }
     }
 }
