@@ -118,6 +118,199 @@ ContainmentItem {
         appletsLayout.defaultItemHeight = appletsLayout.cellHeight * 6;
     }
 
+    // ---------------------------------------------------------------------------
+    // org.kde.trans: re-assert the geometry Plasma failed to restore.
+    //
+    // AppletsLayout does apply a saved geometry verbatim (GridLayoutManager::restoreItem
+    // has no clamp), but only for applets whose QML item already exists while its own
+    // componentComplete() runs. A folder view loads asynchronously, so its container is
+    // usually created later through the appletAdded signal and therefore takes the
+    // no-saved-geometry fallback in AppletsLayout::createContainerForApplet(): a cell
+    // aligned size that is never smaller than the parent layout's minimumItemWidth/Height
+    // (192px on the desktop). Corona::startupCompleted then triggers an unconditional
+    // save(), which writes that inflated size back - so a fence sized by hand silently
+    // becomes 192px tall and stays there.
+    //
+    // The parent layout owns our rectangle, and QML cannot read its config group: the
+    // ItemGeometries-* entries belong to the containment, while Plasmoid.configuration
+    // only maps our own [Applets][id] group. So we keep our own copy of the geometry in
+    // the hidden `savedGeometry` config entry and re-assert it on the container after
+    // startup. Reading the containment's config file instead is a dead end - Qt.getenv()
+    // does not exist in this Qt build.
+    // ---------------------------------------------------------------------------
+
+    // our own BasicAppletContainer, resolved lazily by findOwnContainer()
+    property var geometryContainer: null
+    property bool geometryHealed: false
+    property int geometryAttempts: 0
+
+    // how many seconds we are willing to wait for the container and the layout to appear
+    readonly property int geometrySettleAttempts: 12
+
+    function isOwnContainer(item) {
+        try {
+            return item.key === "Applet-" + Plasmoid.id || item.applet === root;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function findOwnContainer() {
+        // The ItemContainer that owns our rectangle is created by AppletsLayout: it exposes
+        // `key` ("Applet-<id>", appletslayout.cpp L761) and `applet` (our own PlasmoidItem).
+        // Measured on this host the visualParent chain stops at our own item, while the plain
+        // Item parent chain reaches it in one step:
+        //   ContainmentItem -> BasicAppletContainer(Applet-<id>) -> AppletsLayout -> ...
+        // so both chains are walked.
+        const seen = [];
+
+        for (let chain = 0; chain < 2; ++chain) {
+            let item = root;
+
+            for (let depth = 0; depth < 8 && item !== null && item !== undefined; ++depth) {
+                if (seen.indexOf(item) !== -1) {
+                    break;
+                }
+                seen.push(item);
+
+                if (root.isOwnContainer(item)) {
+                    return item;
+                }
+
+                item = chain === 0 ? item.parent : item.visualParent;
+            }
+        }
+
+        return null;
+    }
+
+    // "x,y,w,h" of our own record, or null when we have none yet
+    function storedGeometry() {
+        const match = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/
+            .exec(String(Plasmoid.configuration.savedGeometry ?? ""));
+
+        if (match === null) {
+            return null;
+        }
+
+        return Qt.rect(Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]));
+    }
+
+    function storeGeometry(rect) {
+        Plasmoid.configuration.savedGeometry = [
+            Math.round(rect.x),
+            Math.round(rect.y),
+            Math.round(rect.width),
+            Math.round(rect.height)
+        ].join(",");
+    }
+
+    // the parent containment's AppletsLayout, reachable through our container
+    function ownLayout(container) {
+        return (container?.layout?.restoreItem instanceof Function) ? container.layout : null;
+    }
+
+    function healGeometry() {
+        ++root.geometryAttempts;
+
+        if (root.geometryContainer === null) {
+            try {
+                root.geometryContainer = root.findOwnContainer();
+            } catch (e) {
+                root.geometryContainer = null;
+            }
+        }
+
+        const container = root.geometryContainer;
+
+        if (container === null) {
+            if (root.geometryAttempts >= root.geometrySettleAttempts) {
+                root.geometryHealed = true;
+            }
+
+            return;
+        }
+
+        const layout = root.ownLayout(container);
+        const stored = root.storedGeometry();
+        const live = Qt.rect(container.x, container.y, container.width, container.height);
+
+        if (stored === null) {
+            // first run without a record: adopt whatever size we have been given
+            layout?.restoreItem(container);
+            root.storeGeometry(live);
+            root.geometryHealed = true;
+
+            return;
+        }
+
+        const sameSize = Math.abs(container.width - stored.width) <= 1
+            && Math.abs(container.height - stored.height) <= 1;
+
+        if (sameSize) {
+            // Plasma restored it correctly, leave the fence alone
+            root.storeGeometry(live);
+            root.geometryHealed = true;
+
+            return;
+        }
+
+        // first ask the layout for the geometry it has in its own config ...
+        layout?.restoreItem(container);
+
+        // ... and if that was not our record, apply ours
+        if (Math.abs(container.width - stored.width) > 1
+                || Math.abs(container.height - stored.height) > 1) {
+            container.x = stored.x;
+            container.y = stored.y;
+            container.width = stored.width;
+            container.height = stored.height;
+        }
+
+        root.geometryHealed = true;
+    }
+
+    // remember the size the user settles on, so the next session gets it back
+    function trackGeometry() {
+        if (root.geometryContainer === null) {
+            root.geometryContainer = root.findOwnContainer();
+        }
+
+        const container = root.geometryContainer;
+
+        if (container === null) {
+            return;
+        }
+
+        const stored = root.storedGeometry();
+        const live = Qt.rect(container.x, container.y, container.width, container.height);
+
+        if (stored !== null
+                && Math.abs(live.x - stored.x) <= 1 && Math.abs(live.y - stored.y) <= 1
+                && Math.abs(live.width - stored.width) <= 1
+                && Math.abs(live.height - stored.height) <= 1) {
+            return;
+        }
+
+        root.storeGeometry(live);
+        console.log("trans-geom: recorded", Math.round(live.x), Math.round(live.y),
+            Math.round(live.width), "x", Math.round(live.height));
+    }
+
+    Timer {
+        id: geometryHealTimer
+        interval: 1000
+        repeat: true
+        running: !root.isPopup && !root.geometryHealed
+        onTriggered: {
+            try {
+                root.healGeometry();
+            } catch (e) {
+                root.geometryAttempts++;
+            }
+        }
+    }
+
     function addLauncher(desktopUrl) {
         if (!isFolder) {
             return;

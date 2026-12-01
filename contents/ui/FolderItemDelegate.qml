@@ -205,7 +205,6 @@ Item {
         }
         const text = desktopEntryText(entryUrl);
         const found = parseDesktopEntry(text);
-        debugProbe(entryUrl, text, found);
         return found;
     }
 
@@ -225,28 +224,7 @@ Item {
 
     onEntryUrlChanged: {
         main.resolveAttempt = 0;
-        main.debugLogged = false;
         main.desktopEntry = main.resolveDesktopEntry();
-    }
-
-    // TEMP DEBUG (trans-1.0.32): one PUT per attempt per delegate, last write wins.
-    property bool debugLogged: false
-    function debugProbe(urlString, text, found)
-    {
-        try {
-            const line = JSON.stringify({
-                attempt: main.resolveAttempt,
-                file: fileNameOf(urlString),
-                display: rawDisplay(),
-                readLen: text.length,
-                name: found.name,
-                icon: found.icon
-            });
-            const put = new XMLHttpRequest();
-            put.open("PUT", "file:///tmp/trans-names-" + main.index + ".log", false);
-            put.send(line);
-        } catch (e) {
-        }
     }
 
     property string displayName: (desktopEntry.name !== "") ? desktopEntry.name : rawDisplay()

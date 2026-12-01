@@ -4,12 +4,25 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ## Unreleased
 
+### Bug fixes
+
+- A fence no longer comes back at the wrong size after a restart. Plasma only
+  applies a saved geometry to applets that are already loaded when its layout
+  finishes starting up; a folder view loads later and was handed a default,
+  cell-aligned size instead, which Plasma then stored as the new geometry. The
+  fence now keeps its own record of its rectangle and re-asserts it once the
+  desktop has settled, so the size you set is the size you get back.
+- Shortcut (`.desktop`) files keep showing their real name after restarting
+  Plasma. Two cold-start races made the fence fall back to the raw file name:
+  the entry url was read before its model row had one, and the check for an
+  unresolved entry compared a name that Plasma had already stripped the
+  `.desktop` suffix from. A failed read is now retried instead of being
+  remembered for the lifetime of the icon.
+
 ### Improvements
 
-- A fence no longer grows back after a restart. Plasma restored the saved
-  height with a 192 px floor, so a single-row fence came back taller than it
-  was, with empty space above and below the icons. The floor is now 32 px -
-  still large enough to grab a fence that has shrunk to its minimum.
+- A fence can be shrunk to 32 px, so a single-row fence is still easy to grab
+  and resize.
 
 ## 1.0.29
 

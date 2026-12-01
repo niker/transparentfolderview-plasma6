@@ -46,6 +46,15 @@
         <default></default>
     </entry>
 
+    <!-- org.kde.trans: our own copy of the rectangle the parent containment's AppletsLayout
+         gave this fence, as "x,y,w,h". Plasma only honours its saved geometry when it builds
+         our container while its own componentComplete() runs; a folder view loads later and
+         gets the fallback size instead, so we keep this record and re-assert it after startup
+         (see ui/main.qml). -->
+    <entry name="savedGeometry" type="String" hidden="true">
+        <default></default>
+    </entry>
+
     <!-- org.kde.trans: per-icon state, kept in memory for the whole plasmashell session and
          wiped from disk as soon as it has been read (see ui/IconState.qml). All of them hold
          JSON, therefore String and never StringList - a comma would split the value. -->
