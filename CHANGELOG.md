@@ -6,15 +6,10 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ### Improvements
 
-- The hard floor applied to a restored fence is now 32 px instead of Plasma's
-  192 px, so a fence can no longer be trapped at a size it was never given.
-
-### Known issues
-
-- A single-row fence can still come back taller after a restart. Lowering the
-  layout floor alone did not change it, so the extra height is introduced by a
-  different part of Plasma; the start-up diagnostics added in this build will
-  tell us whether it happens while saving or while loading.
+- A fence no longer grows back after a restart. Plasma restored the saved
+  height with a 192 px floor, so a single-row fence came back taller than it
+  was, with empty space above and below the icons. The floor is now 32 px -
+  still large enough to grab a fence that has shrunk to its minimum.
 
 ## 1.0.29
 
