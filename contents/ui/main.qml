@@ -123,16 +123,25 @@ ContainmentItem {
     // manager actually restored, so a single start tells us whether the 192px
     // floor is applied while saving or while loading. Remove once known.
     function dbgGeom(tag) {
+        let lines = '';
         try {
             const cfg = Plasmoid.configuration;
             const key = appletsLayout.configKey;
-            let lines = `TRANS-DBG ${tag}: raw[${key}]=${cfg[key] ?? ""}`;
+            lines = `TRANS-DBG ${tag}: raw[${key}]=${cfg[key] ?? ""}`;
             for (const a of Plasmoid.applets) {
                 lines += ` | ${a.pluginId}:${Math.round(a.x)},${Math.round(a.y)},${Math.round(a.width)},${Math.round(a.height)}`;
             }
-            console.warn(lines);
         } catch (e) {
-            console.warn(`TRANS-DBG ${tag}: failed: ${e}`);
+            lines = `TRANS-DBG ${tag}: failed: ${e}`;
+        }
+        // org.kde.trans: console output from this applet never reaches the journal
+        // (only engine warnings do), so the sample is written to a plain file.
+        try {
+            const xhr = new XMLHttpRequest;
+            xhr.open("PUT", "file:///tmp/trans-geom.log");
+            xhr.send(`${new Date().toISOString()} ${lines}\n`);
+        } catch (e2) {
+            console.warn(`TRANS-DBG ${tag}: write failed: ${e2}`);
         }
     }
 
@@ -446,6 +455,18 @@ ContainmentItem {
             dbgGeom("t0");
             Qt.callLater(() => dbgGeom("later"));
             Qt.callLater(() => Qt.callLater(() => dbgGeom("later2")));
+
+            // org.kde.trans: a parentless inline Timer may never start, so the
+            // sampler is created explicitly. It records both the live item sizes
+            // and whatever the layout manager has written to the configuration.
+            const dbgTimer = Qt.createQmlObject('\n' +
+                'import QtQuick\n' +
+                'Timer {\n' +
+                '    interval: 5000\n' +
+                '    repeat: true\n' +
+                '    running: true\n' +
+                '    onTriggered: dbgGeom("tick")\n' +
+                '}\n', Plasmoid.containment, "dbgSampler");
         }
     }
 }
