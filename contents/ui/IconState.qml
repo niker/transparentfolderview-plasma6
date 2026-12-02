@@ -154,6 +154,49 @@ QtObject {
         config.useCounts = haveCounts ? JSON.stringify(counts) : "";
     }
 
+    // org.kde.trans: a delete or a drag-out takes the file away for good, so the
+    // in-memory order must drop it too - pruneDisk() alone leaves the URL in
+    // manualOrder, and every later reorder maps onto indices that still include
+    // the hole. `complete` must be an explicit true, for the same reason as in
+    // pruneDisk(): a partial listing may never truncate the order.
+    function forget(urls, complete) {
+        if (!ready || complete !== true) {
+            return false;
+        }
+        var keep = {};
+        for (var i = 0; i < urls.length; ++i) {
+            keep[urls[i]] = true;
+        }
+
+        var dropped = 0;
+        var order = [];
+        for (var j = 0; j < manualOrder.length; ++j) {
+            var u = manualOrder[j];
+            if (keep[u] && order.indexOf(u) === -1) {
+                order.push(u);
+            } else if (!keep[u]) {
+                ++dropped;
+            }
+        }
+
+        var counts = {};
+        for (var url in useCounts) {
+            if (keep[url]) {
+                counts[url] = useCounts[url];
+            } else {
+                ++dropped;
+            }
+        }
+
+        if (dropped === 0) {
+            return false;
+        }
+        manualOrder = order;
+        useCounts = counts;
+        changed();
+        return true;
+    }
+
     // ------------------------------------------------------------- use counters
 
     function noteUse(url) {

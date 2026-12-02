@@ -23,6 +23,12 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ### Improvements
 
+- Deleting an icon, or dragging one out of the fence, no longer leaves an empty
+  cell behind. The removed file kept its slot until the next restart, so the row
+  showed a gap in the middle of the icons. The fence now forgets the vanished
+  entry and pulls the last icon into the freed cell, repeating until the grid is
+  dense again; a grid left with gaps by an older version is closed once at
+  startup.
 - A fence can be shrunk to 32 px, so a single-row fence is still easy to grab
   and resize.
 

@@ -532,6 +532,123 @@ FocusScope {
         policyTimer.restart();
     }
 
+    // org.kde.trans: how long the removal pass below has been waiting for the view
+    // to realize every delegate, and how many holes it has already closed.
+    property int removalTries: 0
+    property int holeTries: 0
+
+    // The index of the first empty cell that still has a real icon after it - the
+    // hole a delete or a drag-out leaves behind, because the positioner keeps every
+    // other icon exactly where it was. -1 means the grid is dense (or the view has
+    // not materialized every delegate yet, which must never be taken for a hole).
+    function firstHole() {
+        var blank = -1;
+        for (var i = 0; i < gridView.count; ++i) {
+            if (!gridView.itemAtIndex(i)) {
+                return -1;
+            }
+            if (delegateUrl(i).length === 0) {
+                if (blank === -1) {
+                    blank = i;
+                }
+            } else if (blank !== -1) {
+                // Adjacency matters. A blank run that ends on another blank is a
+                // trailing vacancy, not a hole: handing its first cell to
+                // Positioner::move() as a target moves the last icon into a cell the
+                // view does not treat as free, and the pass left r.txt at stripe 0
+                // position 3 with a fresh hole at position 2 while the straggler in
+                // stripe 1 stayed put. Only a blank with an icon directly behind it
+                // is the hole a delete leaves.
+                return blank;
+            }
+        }
+        return -1;
+    }
+
+    // Closes exactly one hole: the last icon of the view takes the first empty cell,
+    // so the vacancy ends up at the end of the grid where it is invisible. Positioner::
+    // move() (pos-master.cpp:470) leaves a blank destination alone - that is how
+    // dragging an icon into an empty desktop cell works - while a destination that
+    // already holds an icon is pushed on to the next free slot, so only a blank slot
+    // may be handed to it as a target.
+    function closeOneHole() {
+        if (!positioner.applet) {
+            return false;
+        }
+        var hole = firstHole();
+        if (hole === -1) {
+            return false;
+        }
+        var last = -1;
+        for (var i = gridView.count - 1; i > hole; --i) {
+            if (delegateUrl(i).length > 0) {
+                last = i;
+                break;
+            }
+        }
+        if (last === -1) {
+            return false;
+        }
+        iconState.reordering = true;
+        try {
+            gridView.currentIndex = positioner.move([last, hole]);
+        } catch (err) {
+        }
+        iconState.reordering = false;
+        gridView.forceLayout();
+        writeCompactPositions();
+        return true;
+    }
+
+    // org.kde.trans: a delete, or a drag-out to another fence or to Dolphin, is a
+    // model row removal - not a new listing - so onListingCompleted never fires and
+    // nothing re-densified the grid: the vacated cell stayed reserved forever and
+    // every later drag mapped onto indices that still contained the hole. The rows
+    // arrive one at a time and the view needs a moment, so react once, after a
+    // quiet period, and only when the listing is provably complete.
+    Timer {
+        id: removalTimer
+        interval: 400
+        onTriggered: {
+            var urls = collectUrls();
+            if (!listingIsComplete(urls)) {
+                if (main.removalTries < 12) {
+                    ++main.removalTries;
+                    removalTimer.restart();
+                }
+                return;
+            }
+            main.removalTries = 0;
+            if (!iconState || !iconState.ready) {
+                return;
+            }
+            // Drop the vanished URLs from the in-memory order and counters first:
+            // applyOrder() compares sequences of real icons, so an entry for a file
+            // that is gone would otherwise keep the order one long forever.
+            iconState.forget(urls, true);
+            // Deliberately no applyOrder(manualOrder) here. applyOrder() only ever
+            // compares real icons (collectSlots() skips blanks), so with the vanished
+            // entry pruned the target sequence already equals the view: it would be a
+            // no-op move pass, and calling it outside applyPolicy() would select the
+            // rows without arming the selection-clearing window that applyPolicy()
+            // owns. The real compaction is closeOneHole() below; the ordinary policy
+            // pass re-applies the pruned order by itself.
+            if (positioner.applet && positioner.applet.configuration) {
+                iconState.save(positioner.applet.configuration, urls, true);
+            }
+            // One move per pass: the delegates have to re-lay out before the next
+            // hole can be seen, so close them one at a time until the grid is dense.
+            if (closeOneHole()) {
+                if (main.holeTries < 25) {
+                    ++main.holeTries;
+                    removalTimer.restart();
+                }
+            } else {
+                main.holeTries = 0;
+            }
+        }
+    }
+
     // The icon of the last manual reorder, and how often its selection has been
     // re-asserted since then.
     property string lastMovedUrl: ""
@@ -1960,6 +2077,23 @@ FocusScope {
                         iconState.save(positioner.applet.configuration, listed,
                             listingIsComplete(listed));
                     }
+                    // org.kde.trans: heal a hole that an older build left in the saved
+                    // grid - a delete before this hook existed reserved the cell for
+                    // good, and nothing else ever closes it again.
+                    if (main.sortMode === -1 && firstHole() !== -1) {
+                        main.holeTries = 0;
+                        removalTimer.restart();
+                    }
+                }
+            }
+
+            // org.kde.trans: rowsRemoved is the only signal a delete or a drag-out
+            // produces (there is no listing completed for it), so this is where the
+            // grid has to be compacted again.
+            onRowsRemoved: {
+                if (root.expanded && main.sortMode === -1 && iconState && iconState.ready
+                        && positioner.enabled) {
+                    removalTimer.restart();
                 }
             }
 
