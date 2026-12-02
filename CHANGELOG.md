@@ -21,6 +21,17 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ### Bug fixes
 
+- Moving an icon no longer leaves the fence unclickable for a few seconds. The
+  icons used to blink and refused both single clicks and rubber-band selection
+  until the fence settled. Two separate faults combined: the reorder handed
+  Plasma every icon in the fence, including the ones that stay where they are,
+  and Plasma marks each icon it is told about as selected - so a move selected
+  the whole fence; the window that cleans up that selection then retried a fixed
+  number of times whether or not anything was still selected, clearing an
+  already empty selection over and over. Now only the icons that really change
+  cell are passed to Plasma, and the cleanup watches the live selection instead
+  of counting attempts: it closes as soon as the selection has been empty twice
+  in a row, and gives up at once if it sees that you selected something yourself.
 - Deleting a file while sorting is set to *Unsorted* or **Sort by Most Used**
   now closes the gap straight away instead of leaving one cell open until you
   change the sort order. The fence asks Plasma to shift every icon left into

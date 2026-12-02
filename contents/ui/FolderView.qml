@@ -206,6 +206,46 @@ FocusScope {
         dir.clearSelection();
     }
 
+    // The icons touched by the most recent programmatic reorder. move() finishes with
+    // m_folderModel->updateSelection(sourceRows, true) (positioner.cpp:524), so exactly
+    // these rows can come back highlighted from our own doing.
+    property var movedUrls: []
+
+    // What is selected right now, split by who put it there. "n" counts the highlighted
+    // delegates; "foreign" is true when at least one of them is not an icon we moved.
+    // Since move() only ever selects its own source rows, a foreign row can only be the
+    // user - a click, or a rubber band in progress - and the clearing window must let go
+    // of the fence the moment that happens.
+    function selectionState() {
+        var known = main.movedUrls.length > 0;
+        var mine = {};
+        for (var m = 0; m < main.movedUrls.length; ++m) {
+            var mu = String(main.movedUrls[m]);
+            mine[mu] = true;
+            mine[mu.split("/").pop()] = true;
+        }
+
+        var n = 0;
+        var foreign = false;
+        for (var i = 0; i < gridView.count; ++i) {
+            var item = gridView.itemAtIndex(i);
+            if (!item || item.blank === true) {
+                continue;
+            }
+            if (!dir.isSelected(positioner.map(item.index))) {
+                continue;
+            }
+            ++n;
+            if (known) {
+                var eu = String(item.entryUrl);
+                if (!mine[eu] && !mine[eu.split("/").pop()]) {
+                    foreign = true;
+                }
+            }
+        }
+        return { n: n, foreign: foreign };
+    }
+
     // After a manual reorder only the dragged icon stays selected. The native drop
     // handler marks every row it touched as selected, which left both swapped icons
     // highlighted.
@@ -439,9 +479,10 @@ FocusScope {
         // a target that is itself one of the "from"s is accepted as-is, which is what
         // keeps the shove-forward branch at L467 from firing; and a vacated slot is only
         // dropped when no other pair targets it (L500). Listing every occupied slot once
-        // as a source and once as a destination - no-op pairs included, because they are
-        // what puts a target inside fromIndices for the pairs handled after them -
-        // therefore lands the whole permutation in a single call.
+        // as a source and once as a destination lands the whole permutation in a single
+        // call: an icon that stays put is, by definition of a bijection, not another
+        // icon's destination, so every occupied destination still resolves to a slot
+        // listed in fromIndices.
         //
         // The pass used to pair up only *disjoint* swaps and leave everything else to
         // policyTimer. A rotation has no disjoint pair to offer: dragging the last of 80
@@ -454,6 +495,7 @@ FocusScope {
         }
 
         var moves = [];
+        var moved = [];
         for (var i2 = 0; i2 < n; ++i2) {
             var from = slotOf[target[i2]];
             if (from === undefined) {
@@ -462,16 +504,29 @@ FocusScope {
                 // the next blank cell far away.
                 continue;
             }
+            if (from === slots[i2].slot) {
+                // Already in place. Leaving the identity pairs out is not cosmetic:
+                // move() selects every slot handed to it as a source, so emitting them
+                // highlighted the whole fence on every pass and handed the clearing
+                // window several seconds of selection to fight - the blinking that made
+                // icons unselectable after a move.
+                continue;
+            }
             moves.push(from, slots[i2].slot);
+            moved.push(target[i2]);
         }
+        main.movedUrls = moved;
 
         var changed = false;
         if (moves.length) {
             iconState.reordering = true;
             var rc = -1;
             try {
+                // rc is deliberately not fed to gridView.currentIndex: move() returns
+                // only the first destination of the batch, and the currentIndex handler
+                // pushes that row into the model selection - an arbitrary icon left
+                // highlighted after a shuffle nobody asked for.
                 rc = positioner.move(moves);
-                gridView.currentIndex = rc;
                 changed = true;
             } catch (err) {
                 main.holeDiag("ao|throw " + err);
@@ -481,7 +536,7 @@ FocusScope {
             // the wanted order really did differ in only a couple of places. rc -1 is not
             // a failure: the positioner defers the batch while FolderModel is listing and
             // replays it from sourceStatusChanged().
-            main.holeDiag("ao|n" + n + " pairs" + (moves.length / 2) + " rc" + rc);
+            main.holeDiag("ao|n" + n + " moves" + (moves.length / 2) + " rc" + rc);
         }
 
         // Always rewrite, even when the order was already right: the stored grid
@@ -1251,6 +1306,10 @@ FocusScope {
     // outlast every pass of a ranking reshuffle.
     property int clearTries: 0
 
+    // Consecutive clearing ticks that found the fence already clean. Two of them is the
+    // signal that the last move() has had its say and the window has nothing left to do.
+    property int clearQuiet: 0
+
     // The native drop handler selects every row it touched, and it runs after our own
     // cleanup: the journal showed the two swapped icons being re-selected roughly
     // 400 ms after the drop had left exactly one icon selected. Clearing the stale
@@ -1267,17 +1326,44 @@ FocusScope {
             // put no row back - the "nothing selected" variant of the same window.
             if (main.clearingSelection) {
                 ++main.clearTries;
-                main.clearSelectionEntirely();
-                // Positioner::move() ends with m_folderModel->updateSelection(sourceRows,
-                // true), and a re-rank is a chain of these passes spread over hundreds of
-                // ms, so the fixed 5-try window expired while later passes were still
-                // selecting - that is why both moved icons stayed highlighted. Keep dropping
-                // the selection while the settling loop is still running, plus a short grace
-                // period for the selection made by its very last move().
-                if (!policyTimer.running && main.clearTries >= 8) {
+                var st = main.selectionState();
+
+                // The user has selected something we did not move - a click or a rubber
+                // band. The fence is theirs again; drop the window at once rather than
+                // blinking their selection away for the rest of a fixed timer.
+                if (st.foreign) {
+                    main.holeDiag("cw|user " + st.n);
                     main.clearingSelection = false;
                     normTimer.stop();
                     return;
+                }
+
+                // Positioner::move() ends with m_folderModel->updateSelection(sourceRows,
+                // true), so the rows it moved come back selected and have to be dropped.
+                // What used to hold this window open for seconds was a fixed try count:
+                // it cleared an already empty selection over and over, which is what made
+                // icons impossible to select right after a move. Clear only when there is
+                // something to clear, and close once the view has stayed clean long enough
+                // for the last move() to have landed.
+                if (st.n === 0 && gridView.currentIndex === -1) {
+                    ++main.clearQuiet;
+                    if (!policyTimer.running && main.clearQuiet >= 2) {
+                        main.holeDiag("cw|quiet " + main.clearTries);
+                        main.clearingSelection = false;
+                        normTimer.stop();
+                        return;
+                    }
+                } else {
+                    main.clearQuiet = 0;
+                    main.clearSelectionEntirely();
+                }
+
+                // Safety net: a re-rank that keeps re-selecting must not hold the fence
+                // hostage forever. ~6 s at this interval, normally never reached.
+                if (main.clearTries >= 40) {
+                    main.holeDiag("cw|cap");
+                    main.clearingSelection = false;
+                    normTimer.stop();
                 }
             } else {
                 normalizeSelection(main.lastMovedUrl);
@@ -1371,6 +1457,7 @@ FocusScope {
         // manual drop.
         if (changed) {
             main.clearingSelection = true;
+            main.clearQuiet = 0;
             // Deliberately NOT resetting normTries/clearTries here: a reshuffle is a
             // chain of these passes, and restarting the counter on every pass is what
             // kept the window permanently open - it then cleared the selection of any
@@ -2836,6 +2923,7 @@ FocusScope {
                     main.lastMovedUrl = lastUrl;
                     main.normTries = 0;
                     main.clearTries = 0;
+                    main.clearQuiet = 0;
                     // A real drag: the dragged icon must end up selected, so this path
                     // takes over from a clearing window that may still be running.
                     main.clearingSelection = false;
