@@ -55,6 +55,7 @@
         <default></default>
     </entry>
 
+
     <!-- org.kde.trans: per-icon state, kept in memory for the whole plasmashell session and
          wiped from disk as soon as it has been read (see ui/IconState.qml). All of them hold
          JSON, therefore String and never StringList - a comma would split the value. -->

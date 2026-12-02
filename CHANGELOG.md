@@ -11,7 +11,9 @@ All notable changes to the Transparent Folder View plasmoid.
   finishes starting up; a folder view loads later and was handed a default,
   cell-aligned size instead, which Plasma then stored as the new geometry. The
   fence now keeps its own record of its rectangle and re-asserts it once the
-  desktop has settled, so the size you set is the size you get back.
+  desktop has settled, so the size you set is the size you get back. While the
+  desktop is still settling, a size pushed onto the fence is corrected instead
+  of being recorded as your choice.
 - Shortcut (`.desktop`) files keep showing their real name after restarting
   Plasma. Two cold-start races made the fence fall back to the raw file name:
   the entry url was read before its model row had one, and the check for an

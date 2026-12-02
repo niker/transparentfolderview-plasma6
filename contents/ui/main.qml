@@ -143,9 +143,17 @@ ContainmentItem {
     property var geometryContainer: null
     property bool geometryHealed: false
     property int geometryAttempts: 0
+    property int geometryReasserts: 0
 
     // how many seconds we are willing to wait for the container and the layout to appear
     readonly property int geometrySettleAttempts: 12
+
+    // Plasma runs its own layout save at corona::startupCompleted, which is after our
+    // first heal. Until that has passed a size deviation is Plasma's inflation, not the
+    // user resizing us, so we push our record back instead of adopting the new size.
+    property bool geometryGrace: true
+    readonly property int geometryGraceMs: 8000
+
 
     function isOwnContainer(item) {
         try {
@@ -292,9 +300,26 @@ ContainmentItem {
             return;
         }
 
+        if (stored !== null && root.geometryGrace && root.geometryReasserts < 6) {
+            // still inside the grace window: this is Plasma inflating us, not the user
+            ++root.geometryReasserts;
+            container.x = stored.x;
+            container.y = stored.y;
+            container.width = stored.width;
+            container.height = stored.height;
+            return;
+        }
+
         root.storeGeometry(live);
-        console.log("trans-geom: recorded", Math.round(live.x), Math.round(live.y),
-            Math.round(live.width), "x", Math.round(live.height));
+    }
+
+    Timer {
+        id: geometryGraceTimer
+        interval: root.geometryGraceMs
+        running: !root.isPopup && root.geometryHealed && root.geometryGrace
+        onTriggered: {
+            root.geometryGrace = false;
+        }
     }
 
     Timer {
