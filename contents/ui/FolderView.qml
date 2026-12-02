@@ -432,55 +432,56 @@ FocusScope {
             }
         }
 
-        // Positioner::move() (positioner.cpp:404) treats its list as pairs of
-        // (from, to) proxy *slots*. A pair swaps cleanly only when both of its slots
-        // also appear among the "from"s of the same call: the shove branch
-        // `if (!fromIndices.contains(to) && !isBlank(to))` is what turns a one-sided
-        // move into an icon that disappears, and KDE's own autotests show move({1,2,2,1})
-        // as an exact swap while move({0,10}) leaves a blank behind. updateMaps() is a
-        // plain insert of proxy->source, so a pair whose two slots are both listed as
-        // "from"s simply exchanges the two rows - and any number of *disjoint* pairs can
-        // therefore go into one call: every pair's slots stay in fromIndices, no pair
-        // touches a slot another pair already claimed, and the whole batch lands in one
-        // layout pass instead of one swap per 120 ms. A slot may take part in at most
-        // one pair per pass, which is what `used` below enforces; the rest converge on
-        // the next pass.
+        // Positioner::move() takes flat (from, to) pairs of proxy slots. Read through,
+        // positioner.cpp:404-531 applies a *complete bijection* over the occupied slots
+        // exactly once per call: `sourceRows` is snapshotted before anything is written
+        // (L421-437), so every pair carries the row that originally sat at its source;
+        // a target that is itself one of the "from"s is accepted as-is, which is what
+        // keeps the shove-forward branch at L467 from firing; and a vacated slot is only
+        // dropped when no other pair targets it (L500). Listing every occupied slot once
+        // as a source and once as a destination - no-op pairs included, because they are
+        // what puts a target inside fromIndices for the pairs handled after them -
+        // therefore lands the whole permutation in a single call.
+        //
+        // The pass used to pair up only *disjoint* swaps and leave everything else to
+        // policyTimer. A rotation has no disjoint pair to offer: dragging the last of 80
+        // icons to the top converged one swap per pass, a few hundred ms apart, which is
+        // the ~20 s shuffle this replaces. One call means one layout pass, so all the
+        // delegates move together instead of queueing behind each other.
+        var slotOf = {};
+        for (var s1 = 0; s1 < n; ++s1) {
+            slotOf[list[s1]] = slots[s1].slot;
+        }
+
         var moves = [];
-        var current = list.slice();
-        var usedSlots = {};
         for (var i2 = 0; i2 < n; ++i2) {
-            if (current[i2] === target[i2]) {
+            var from = slotOf[target[i2]];
+            if (from === undefined) {
+                // No real grid slot for that url: leave it alone rather than risk a
+                // one-sided move, which the positioner answers by shoving the icon to
+                // the next blank cell far away.
                 continue;
             }
-            var from = current.indexOf(target[i2]);
-            if (from <= i2) {
-                continue;
-            }
-            var slotTo = slots[i2].slot;
-            var slotFrom = slots[from].slot;
-            if (slotTo === slotFrom || usedSlots[slotTo] || usedSlots[slotFrom]) {
-                // A slot already scheduled in this call, or a source that is not a
-                // real grid slot: leave it to the next pass rather than risk a
-                // one-sided move.
-                continue;
-            }
-            usedSlots[slotTo] = true;
-            usedSlots[slotFrom] = true;
-            moves.push(slotTo, slotFrom, slotFrom, slotTo);
-            var tmp = current[i2];
-            current[i2] = current[from];
-            current[from] = tmp;
+            moves.push(from, slots[i2].slot);
         }
 
         var changed = false;
         if (moves.length) {
             iconState.reordering = true;
+            var rc = -1;
             try {
-                gridView.currentIndex = positioner.move(moves);
+                rc = positioner.move(moves);
+                gridView.currentIndex = rc;
                 changed = true;
             } catch (err) {
+                main.holeDiag("ao|throw " + err);
             }
             iconState.reordering = false;
+            // A whole-permutation batch is n pairs; anything smaller means the view and
+            // the wanted order really did differ in only a couple of places. rc -1 is not
+            // a failure: the positioner defers the batch while FolderModel is listing and
+            // replays it from sourceStatusChanged().
+            main.holeDiag("ao|n" + n + " pairs" + (moves.length / 2) + " rc" + rc);
         }
 
         // Always rewrite, even when the order was already right: the stored grid
@@ -1167,7 +1168,11 @@ FocusScope {
     // quiet period, and only when the listing is provably complete.
     Timer {
         id: removalTimer
-        interval: 400
+        // The view needs a moment after a row disappears, but it rarely needs half a
+        // second: the pass is safe to run early because Positioner::move() defers the
+        // batch while FolderModel is still listing and replays it by itself. The retry
+        // budget below is what actually waits the model out.
+        interval: 200
         onTriggered: {
             var urls = collectUrls();
             main.holeDiag("tick|n" + urls.length + "|st" + dir.status
@@ -1374,10 +1379,10 @@ FocusScope {
             normTimer.restart();
         }
 
-        // Every pass performs exactly one swap (the move pair stock uses), so a
-        // permutation deeper than one swap needs more passes. Schedule the next one as
-        // soon as the delegates have re-laid out; it stops by itself because each pass
-        // fixes one more slot and reports changed=false once the order is right.
+        // One pass now realises the whole permutation, so this re-arm is only a settle
+        // check: the next pass finds the order already right and stops by itself.
+        // Deep permutations used to need one pass per swap here, which is what made a
+        // long fence shuffle for tens of seconds.
         if (changed) {
             if (main.policySwaps < 200) {
                 ++main.policySwaps;

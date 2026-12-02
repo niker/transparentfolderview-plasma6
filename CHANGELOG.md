@@ -4,6 +4,21 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ## Unreleased
 
+### Performance
+
+- Re-ordering the icons is now one relayout instead of one move per icon. A
+  re-order used to be built out of *disjoint pair swaps*, and Plasma only accepts
+  a swap when both cells are free to exchange in the same call - so a rotation,
+  such as dragging the last icon of a long fence to the top, had nothing to batch
+  and converged one swap per pass, a few hundred milliseconds apart. Eighty icons
+  therefore shuffled for around twenty seconds. The whole target sequence is now
+  handed to Plasma as a single complete permutation, which it applies in one call,
+  so every icon moves at once.
+- A delete starts closing the gap about twice as fast: the pass that re-densifies
+  the grid no longer waits half a second for the model to settle. Asking Plasma
+  early is safe - it defers a move while the folder is still listing and replays
+  it on its own once the listing finishes.
+
 ### Bug fixes
 
 - Deleting a file while sorting is set to *Unsorted* or **Sort by Most Used**
