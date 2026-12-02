@@ -537,15 +537,18 @@ FocusScope {
     property int removalTries: 0
     property int holeTries: 0
 
-    // The index of the first empty cell that still has a real icon after it - the
-    // hole a delete or a drag-out leaves behind, because the positioner keeps every
-    // other icon exactly where it was. -1 means the grid is dense (or the view has
-    // not materialized every delegate yet, which must never be taken for a hole).
+    // The index of the first empty cell that still has a real icon directly behind
+    // it - the hole a delete or a drag-out leaves behind, because the positioner keeps
+    // every other icon exactly where it was. -1 means the grid is dense.
     function firstHole() {
         var blank = -1;
         for (var i = 0; i < gridView.count; ++i) {
             if (!gridView.itemAtIndex(i)) {
-                return -1;
+                // org.kde.trans: a delegate the GridView has not realized yet says
+                // nothing about holes. The old code gave up here, and because the
+                // blank cell a delete leaves has no delegate at all, firstHole()
+                // answered "no hole" forever and the gap never closed.
+                continue;
             }
             if (delegateUrl(i).length === 0) {
                 if (blank === -1) {
@@ -565,8 +568,10 @@ FocusScope {
         return -1;
     }
 
-    // Closes exactly one hole: the last icon of the view takes the first empty cell,
-    // so the vacancy ends up at the end of the grid where it is invisible. Positioner::
+    // Closes exactly one hole: the first icon behind the hole steps into it, so the
+    // vacancy walks one cell to the right per pass and converges on the end of the
+    // grid. Moving the *last* icon instead only teleports the gap to wherever that
+    // icon was. Positioner::
     // move() (pos-master.cpp:470) leaves a blank destination alone - that is how
     // dragging an icon into an empty desktop cell works - while a destination that
     // already holds an icon is pushed on to the next free slot, so only a blank slot
@@ -580,7 +585,11 @@ FocusScope {
             return false;
         }
         var last = -1;
-        for (var i = gridView.count - 1; i > hole; --i) {
+        for (var i = hole + 1; i < gridView.count; ++i) {
+            if (!gridView.itemAtIndex(i)) {
+                // Unrealized slot: it cannot be a move source in this pass.
+                continue;
+            }
             if (delegateUrl(i).length > 0) {
                 last = i;
                 break;
@@ -611,7 +620,19 @@ FocusScope {
         interval: 400
         onTriggered: {
             var urls = collectUrls();
-            if (!listingIsComplete(urls)) {
+            // org.kde.trans: listingIsComplete() routes through viewIsSettled(), which
+            // wants a delegate for every slot - impossible while the blank cell a
+            // delete leaves still exists, so the pass retried 12 times and gave up.
+            // Gate on the model instead: it has to be done listing, and the view has
+            // to show at least one real icon.
+            var listingReady = true;
+            try {
+                if (typeof dir.status === "number" && dir.status !== 0) {
+                    listingReady = false; // anything but FolderModel::Ready
+                }
+            } catch (err) {
+            }
+            if (!listingReady || urls.length < 1) {
                 if (main.removalTries < 12) {
                     ++main.removalTries;
                     removalTimer.restart();
@@ -625,7 +646,7 @@ FocusScope {
             // Drop the vanished URLs from the in-memory order and counters first:
             // applyOrder() compares sequences of real icons, so an entry for a file
             // that is gone would otherwise keep the order one long forever.
-            iconState.forget(urls, true);
+            iconState.forget(urls, listingIsComplete(urls));
             // Deliberately no applyOrder(manualOrder) here. applyOrder() only ever
             // compares real icons (collectSlots() skips blanks), so with the vanished
             // entry pruned the target sequence already equals the view: it would be a
@@ -634,7 +655,8 @@ FocusScope {
             // owns. The real compaction is closeOneHole() below; the ordinary policy
             // pass re-applies the pruned order by itself.
             if (positioner.applet && positioner.applet.configuration) {
-                iconState.save(positioner.applet.configuration, urls, true);
+                iconState.save(positioner.applet.configuration, urls,
+                    listingIsComplete(urls));
             }
             // One move per pass: the delegates have to re-lay out before the next
             // hole can be seen, so close them one at a time until the grid is dense.
@@ -2080,7 +2102,7 @@ FocusScope {
                     // org.kde.trans: heal a hole that an older build left in the saved
                     // grid - a delete before this hook existed reserved the cell for
                     // good, and nothing else ever closes it again.
-                    if (main.sortMode === -1 && firstHole() !== -1) {
+                    if (firstHole() !== -1) {
                         main.holeTries = 0;
                         removalTimer.restart();
                     }
@@ -2091,8 +2113,8 @@ FocusScope {
             // produces (there is no listing completed for it), so this is where the
             // grid has to be compacted again.
             onRowsRemoved: {
-                if (root.expanded && main.sortMode === -1 && iconState && iconState.ready
-                        && positioner.enabled) {
+                if (root.expanded && positioner.enabled && iconState && iconState.ready) {
+                    main.holeTries = 0;
                     removalTimer.restart();
                 }
             }
@@ -2100,8 +2122,11 @@ FocusScope {
             onMove: (x, y, urls) => {
                 // org.kde.trans: manual reordering is only meaningful while the view is
                 // unsorted and the positioner is live; in sorted modes the layout is
-                // derived from the sort order and must not be overridden.
-                if (!positioner.enabled || dir.locked || !iconState || iconState.reordering) {
+                // derived from the sort order and must not be overridden. "Most used"
+                // now also runs with the positioner enabled (so a delete there reflows),
+                // but it stays a ranked view - a drag must not record a manual order.
+                if (!positioner.enabled || dir.locked || !iconState || iconState.reordering
+                        || main.sortMode !== -1 || iconState.sortMostUsed) {
                     return;
                 }
 
@@ -2253,8 +2278,9 @@ FocusScope {
 
             // org.kde.trans: the positioner also persists icon positions for a plain
             // applet (it writes to the applet's own config group via `applet`), so it is
-            // not limited to containments - only to unsorted views.
-            enabled: isRootView && sortMode === -1
+            // not limited to containments. It has to stay active while "Most used"
+            // ranks the view too, otherwise a delete there never reflows.
+            enabled: isRootView && (sortMode === -1 || iconState.sortMostUsed)
 
             folderModel: dir
 
