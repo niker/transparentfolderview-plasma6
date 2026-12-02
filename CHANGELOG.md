@@ -6,6 +6,20 @@ All notable changes to the Transparent Folder View plasmoid.
 
 ### Bug fixes
 
+- Deleting a file while sorting is set to *Unsorted* or **Sort by Most Used**
+  now closes the gap straight away instead of leaving one cell open until you
+  change the sort order. The fence asks Plasma to shift every icon left into
+  the vacant cell in one batch - the same relayout a sort-order change performs,
+  which is why switching the sort used to "fix" it. Two defects kept that shift
+  from working: the target cell was calculated with the number of columns that
+  fit on screen instead of the model's row count, so every move was requested to
+  a cell far below the grid, and a move onto a cell that another icon already
+  occupies was requested anyway, which Plasma answers by pushing the icon to the
+  far end of the grid rather than one cell left. The stale per-icon position
+  overrides a delete leaves behind are now also renumbered into a dense run in
+  the order you arranged them, so the gap does not come back after a restart
+  either. Icons also move up from the next row when the gap is at the end of a
+  row.
 - A fence no longer comes back at the wrong size after a restart. Plasma only
   applies a saved geometry to applets that are already loaded when its layout
   finishes starting up; a folder view loads later and was handed a default,
@@ -25,12 +39,14 @@ All notable changes to the Transparent Folder View plasmoid.
 
 - Deleting an icon, or dragging one out of the fence, no longer leaves an empty
   cell behind. The removed file kept its slot until the next restart, so the row
-  showed a gap in the middle of the icons. The fence now forgets the vanished
-  entry and steps the next icon into the freed cell, repeating until the grid is
-  dense again; a grid left with gaps by an older version is closed once at
-  startup. This now also happens while sorting is set to *Unsorted* (the gap
-  used to survive until you switched to another sort order) and under **Sort by
-  Most Used**, which previously ignored the reflow entirely.
+  showed a gap in the middle of the icons. The fence now detects the empty cell
+  from the icon positions themselves rather than from view indices — after a
+  delete those indices are already dense while the grid still has a hole — and
+  rebuilds the slot map densely through the containment layout's own reset, then
+  re-applies your manual arrangement. A grid left with gaps by an older version
+  is closed once at startup. This now happens while sorting is set to *Unsorted*
+  (the gap used to survive until you switched to another sort order) and under
+  **Sort by Most Used**, which previously ignored the reflow entirely.
 - A fence can be shrunk to 32 px, so a single-row fence is still easy to grab
   and resize.
 

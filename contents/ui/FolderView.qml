@@ -536,6 +536,108 @@ FocusScope {
     // to realize every delegate, and how many holes it has already closed.
     property int removalTries: 0
     property int holeTries: 0
+    property bool probed: false
+
+    // org.kde.trans: TEMPORARY diagnostic channel (see the holeDiag entry in
+    // contents/config/main.xml). Records one compact line per decision of the
+    // delete-reflow path, newest last, capped so the config file stays sane.
+    function holeDiag(msg) {
+        try {
+            var prev = String(Plasmoid.configuration.holeDiag ?? "");
+            var line = Date.now() + ":" + msg;
+            var next = (prev.length > 1400 ? prev.slice(prev.length - 1400) + "|" : prev)
+                + line;
+            Plasmoid.configuration.holeDiag = next;
+        } catch (err) {
+        }
+    }
+
+    // org.kde.trans: TEMPORARY diagnostic channel (see the modelDiag entry in
+    // contents/config/main.xml). Describes the MODEL, not our view: how many rows
+    // Plasma's FolderModel exposes and which of them are blanks.
+    function modelDiag(msg) {
+        try {
+            var prev = String(Plasmoid.configuration.modelDiag ?? "");
+            var line = Date.now() + ":" + msg;
+            var next = (prev.length > 3000 ? prev.slice(prev.length - 3000) + "|" : prev)
+                + line;
+            Plasmoid.configuration.modelDiag = next;
+        } catch (err) {
+        }
+    }
+
+    // One-line description of the model as it stands right now.
+    function dumpModel(tag) {
+        var s = "";
+        try {
+            // QAbstractItemModel has no `count`, and FolderModel does not expose
+            // rowCount() to QML either (calling it threw, which aborted the whole
+            // dump and left it empty). The view bound to the model is the only
+            // reliable row count; Positioner::isBlank() says which of those rows
+            // are real cells holding no icon - an interior one is the visible gap.
+            var n = Number(gridView.count ?? -1);
+            s = "v" + n + " en" + (positioner && positioner.enabled ? 1 : 0);
+            for (var i = 0; i < n && i < 12; ++i) {
+                var u = "";
+                try {
+                    u = String(delegateUrl(i) ?? "");
+                } catch (err) {
+                    u = "throw" + err;
+                }
+                var b = "?";
+                try {
+                    if (positioner && typeof positioner.isBlank === "function") {
+                        b = positioner.isBlank(i) ? "B" : "-";
+                    }
+                } catch (err) {
+                    b = "!" + err;
+                }
+                s += " " + i + b + ":" + String(u).split("/").pop();
+            }
+            // One-shot: say which accessors actually exist, so the dump is
+            // interpretable rather than just empty.
+            if (!main.probed) {
+                main.modelDiag("acc|rowCount" + (typeof dir.rowCount)
+                    + ",index" + (typeof dir.index) + ",data" + (typeof dir.data)
+                    + ",hasChildren" + (typeof dir.hasChildren)
+                    + ",colCount" + (typeof dir.columnCount));
+            }
+        } catch (err) {
+            s = "dumpThrow " + err;
+        }
+        main.modelDiag(tag + "|n" + Number(dir.count ?? -1) + "|" + s.trim());
+    }
+
+    // One-shot inventory of the model's QML-exposed members that could plausibly
+    // drop a blank row. Written once, so the answer is always in the config.
+    function probeModelApi() {
+        try {
+            var hits = [];
+            var re = /^(is|set|reload|sort|row|pos|blank|compact|insert|remove|move|count|status)/i;
+            for (var k in dir) {
+                if (re.test(k)) {
+                    hits.push(k);
+                }
+            }
+            main.modelDiag("api|" + hits.sort().join(","));
+            // Explicit probe: `for in` on a C++ model only lists what the engine
+            // enumerates, so ask for the interesting names one by one.
+            var want = ["setRowLayout", "rowLayout", "sortMode", "setSortMode",
+                "sortRole", "setSortRole", "sortDescending", "setSortDescending",
+                "setSortLocaleAware", "setHiddenFiles", "reload", "setBlank",
+                "removeBlankRows", "isBlank", "move", "removeRow", "removeRows",
+                "setData", "setHeaderData", "itemDelegates", "setItemDelegate"];
+            var have = [];
+            for (var n = 0; n < want.length; ++n) {
+                if (typeof dir[want[n]] !== "undefined") {
+                    have.push(want[n]);
+                }
+            }
+            main.modelDiag("want|" + have.join(","));
+        } catch (err) {
+            main.modelDiag("api|throw " + err);
+        }
+    }
 
     // The index of the first empty cell that still has a real icon directly behind
     // it - the hole a delete or a drag-out leaves behind, because the positioner keeps
@@ -565,6 +667,7 @@ FocusScope {
                 return blank;
             }
         }
+        main.holeDiag("fh|count" + gridView.count + "|blank" + blank + "|=\"" + (blank === -1 ? "none" : "hole") + "\"");
         return -1;
     }
 
@@ -578,6 +681,7 @@ FocusScope {
     // may be handed to it as a target.
     function closeOneHole() {
         if (!positioner.applet) {
+            main.holeDiag("co|noApplet");
             return false;
         }
         var hole = firstHole();
@@ -596,17 +700,463 @@ FocusScope {
             }
         }
         if (last === -1) {
+            main.holeDiag("co|hole" + hole + "|noSource");
             return false;
         }
         iconState.reordering = true;
+        var movedIdx = -1;
         try {
-            gridView.currentIndex = positioner.move([last, hole]);
+            movedIdx = positioner.move([last, hole]);
         } catch (err) {
+            main.holeDiag("co|throw " + err);
         }
         iconState.reordering = false;
+        // Positioner::move() defers while FolderModel is still listing
+        // (pos-master.cpp:412) and returns -1; sourceStatusChanged() replays the
+        // queued moves as soon as the model leaves Listing (pos-master.cpp:579).
+        // Assigning -1 would clear the selection for a move that has not landed.
+        if (movedIdx >= 0) {
+            gridView.currentIndex = movedIdx;
+        }
+        main.holeDiag("co|move " + last + "->" + hole + "|idx" + movedIdx);
         gridView.forceLayout();
         writeCompactPositions();
         return true;
+    }
+
+    // org.kde.trans: the gap a delete leaves is not a blank row. Measured live: with
+    // one file removed the GridView holds exactly one delegate per surviving file
+    // (count 4 for 4 files, no delegate with an empty url), because the survivors keep
+    // the absolute slots saved by Positioner::savePositionsConfig() - sourceRowsRemoved()
+    // (pos-master.cpp:789) replays loadAndApplyPositionsConfig() and puts them straight
+    // back on their old cells. So the view index space is dense while the *grid* has an
+    // empty cell, which is why firstHole() - a scan over view indices - reports "no
+    // hole" and closeOneHole() has nothing to move.
+    //
+    // The only code that rebuilds the slot map densely is Positioner::initMaps(), and
+    // sourceLayoutChanged() (pos-master.cpp:813) calls it only when sortMode() != -1.
+    // That is exactly why switching to "ByName" fixes the gap and why "Unsorted" and
+    // "Most used" never do. Positioner::reset() (pos-master.cpp:391) is the Q_INVOKABLE
+    // door to the same rebuild: initMaps() over the current row count, then
+    // updatePositionsList() + savePositionsConfig(), which rewrites the saved geometry
+    // as 0..n-1. reset() also drops the manual arrangement, so the pruned order is
+    // re-applied through applyOrder() - Positioner::move() defers while the model is
+    // still listing and replays itself, so no wait is needed here.
+    // org.kde.trans: the cell each delegate is actually painted in, derived from its
+    // coordinates - the only trustworthy picture of where an icon sits. View indices
+    // are dense after a delete (one delegate per surviving file), so they say nothing;
+    // the cells do.
+    function cellOfViewIndex(i) {
+        var it = gridView.itemAtIndex(i);
+        if (!it || !(gridView.cellWidth > 0) || !(gridView.cellHeight > 0)) {
+            return null;
+        }
+        return { col: Math.round(it.x / gridView.cellWidth),
+                 row: Math.floor(it.y / gridView.cellHeight) };
+    }
+
+    // Cells inside an occupied row that hold no icon, ordered left-to-right from the
+    // top. A blank delegate (the cell a delete vacates) and a cell no delegate covers
+    // at all both count; trailing vacancies after the last icon do not.
+    function vacancyCells() {
+        var out = [];
+        if (!gridView || gridView.count < 1) {
+            return out;
+        }
+        var cw = gridView.cellWidth, ch = gridView.cellHeight;
+        if (!(cw > 0) || !(ch > 0)) {
+            return out;
+        }
+        var rows = {}, anyIcon = false;
+        for (var i = 0; i < gridView.count; ++i) {
+            var it = gridView.itemAtIndex(i);
+            if (!it) {
+                continue;
+            }
+            var col = Math.round(it.x / cw), row = Math.floor(it.y / ch);
+            if (col < 0 || row < 0) {
+                continue;
+            }
+            if (!rows[row]) {
+                rows[row] = {};
+            }
+            if (it.blank === true || delegateUrl(i).length === 0) {
+                rows[row][col] = "blank";
+            } else {
+                rows[row][col] = "icon";
+                anyIcon = true;
+            }
+        }
+        if (!anyIcon) {
+            return out;
+        }
+        // A vacancy is any cell inside a row's icon span that holds no icon - a
+        // blank delegate, or no delegate at all. Cells after the last icon of a
+        // row are spare room, not gaps, so they are deliberately excluded.
+        var rowKeys = Object.keys(rows).map(function (r) { return parseInt(r, 10); });
+        rowKeys.sort(function (a, b) { return a - b; });
+        for (var k = 0; k < rowKeys.length; ++k) {
+            var r = rowKeys[k], first = -1, last = -1;
+            for (var c = 0; c <= 512; ++c) {
+                if (rows[r][c] === "icon") {
+                    if (first < 0) {
+                        first = c;
+                    }
+                    last = c;
+                }
+            }
+            if (first < 0) {
+                continue;
+            }
+            for (var g = first; g <= last; ++g) {
+                if (rows[r][g] !== "icon") {
+                    out.push({ row: r, col: g });
+                }
+            }
+        }
+        return out;
+    }
+
+    // How many cells GridView puts in one row. move() addresses cells by their
+    // flattened view index, so a target column has to be converted with this.
+    function cellsPerRow() {
+        if (!gridView || !(gridView.width > 0) || !(gridView.cellWidth > 0)) {
+            return 1;
+        }
+        return Math.max(1, Math.floor(gridView.width / gridView.cellWidth));
+    }
+
+    function reflowAfterRemoval() {
+        if (!positioner.enabled || !positioner.applet) {
+            main.holeDiag("re|skip pos" + positioner.enabled);
+            return false;
+        }
+        var before = collectSlots().length;
+        dumpCells("pre");
+
+        // Two independent things can be wrong and the old code tested only one of
+        // them: hasVisualGap() looks for an empty cell *between* two icons, while the
+        // cell a delete leaves is usually at the end of the row and shows up as the
+        // GridView holding more delegates than there are files (measured live: 4
+        // cells for 3 files, cell 3 blank, so hasVisualGap() said "clean" and this
+        // function bailed out without moving anything).
+        var vacancies = vacancyCells();
+        if (!hasVisualGap() && vacancies.length === 0) {
+            if (gridView.count > before) {
+                main.holeDiag("re|blankOnly c" + gridView.count + " n" + before);
+            } else {
+                main.holeDiag("re|clean n" + before);
+                return false;
+            }
+        }
+
+        // Positioner::reset() only rebuilds the slot map and rewrites `positions`
+        // (pos-master.cpp:813) - it never moves a delegate, so the cell the deleted
+        // icon occupied stayed empty on screen even though the saved grid looked
+        // dense. Only Positioner::move() relocates icons, which is why switching the
+        // sort mode (a full source relayout) was the only thing that ever closed it.
+        //
+        // Ask for every needed shift at once: each icon in front of which a vacancy
+        // sits moves left by the number of vacancies before it. move() takes one flat
+        // [from,to,...] batch of proxy rows, shoves an occupant aside unless the
+        // destination is blank (pos-master.cpp:467) and defers the whole batch while
+        // FolderModel is still listing (pos-master.cpp:412), replaying it from
+        // sourceStatusChanged() (pos-master.cpp:579) as soon as the listing ends.
+        var batch = [];
+        for (var i = 0; i < gridView.count && i < 256; ++i) {
+            if (delegateUrl(i).length === 0) {
+                continue;
+            }
+            var cell = cellOfViewIndex(i);
+            if (!cell) {
+                continue;
+            }
+            var left = 0;
+            for (var v = 0; v < vacancies.length; ++v) {
+                if (vacancies[v].row === cell.row && vacancies[v].col < cell.col) {
+                    ++left;
+                } else if (vacancies[v].row < cell.row) {
+                    ++left;
+                }
+            }
+            if (left > 0) {
+                // move() speaks proxy rows, and a proxy row is the cell flattened
+                // with the model's own row count - not with the number of columns
+                // that fit in the viewport. cellsPerRow() was 10 here while the
+                // model had 5 rows, so every target landed nine rows down.
+                var stride = Math.max(1, Number(gridView.count));
+                var toCol = cell.col - left;
+                var to = cell.row * stride + toCol;
+                if (toCol >= 0 && to !== i) {
+                    // Positioner::move() refuses an occupied destination by walking
+                    // `to` forward until it finds a blank row (pos-master.cpp:475).
+                    // A delete compacts the model itself, so a target that already
+                    // holds an icon needs no move at all - asking would scatter the
+                    // icon to the far end of the grid instead of shifting it left.
+                    if (delegateUrl(to).length === 0) {
+                        batch.push(i, to);
+                    } else {
+                        main.holeDiag("re|busy " + i + "->" + to);
+                    }
+                }
+            }
+        }
+        var moved = false;
+        if (batch.length >= 2) {
+            iconState.reordering = true;
+            var rc = -1;
+            try {
+                rc = positioner.move(batch);
+            } catch (err) {
+                main.holeDiag("re|throw " + err);
+            }
+            iconState.reordering = false;
+            if (rc >= 0) {
+                gridView.currentIndex = rc;
+            }
+            main.holeDiag("re|batch " + (batch.length / 2) + " rc" + rc);
+            moved = true;
+            gridView.forceLayout();
+            writeCompactPositions();
+        }
+
+        // Nothing matched the cell model (an older Plasma without move(), a view that
+        // has not laid out yet): fall back to the one-hole-at-a-time walk.
+        if (!moved) {
+            for (var pass = 0; pass < 64; ++pass) {
+                if (!closeOneHole()) {
+                    break;
+                }
+                moved = true;
+            }
+        }
+        main.holeDiag("re|moves " + (moved ? "yes" : "no")
+            + " n" + collectSlots().length);
+        if (!moved) {
+            // Nothing could be moved (an older Plasma without move(), or a hole with
+            // no icon behind it): fall back to the dense rebuild of the slot map.
+            try {
+                positioner.reset();
+                if (iconState && iconState.manualOrder.length > 1) {
+                    applyOrder(iconState.manualOrder);
+                    main.holeDiag("re|order " + iconState.manualOrder.length);
+                }
+                gridView.forceLayout();
+                writeCompactPositions();
+            } catch (err) {
+                main.holeDiag("re|throw " + err);
+            }
+        }
+        repairChangedPositions();
+        // true = "a blank cell may still be on screen", which makes the removal
+        // timer run another bounded pass; false = the delegate count matches the
+        // file count and there is nothing left to compact.
+        return gridView.count > collectSlots().length;
+    }
+
+    // org.kde.trans: `changedPositions` is the per-URL override map the C++
+    // Folder.Positioner writes next to `positions`. A delete leaves entries for the
+    // vanished URL behind, and those stale slots are what keep an icon painted one
+    // cell to the right of its (already dense) model row - the visible gap. Drop the
+    // overrides that no longer describe a legal cell; the fresh dense layout written
+    // by writeCompactPositions() then wins.
+    function repairChangedPositions() {
+        // Instrumented entry: the map demonstrably holds a hole after a delete
+        // while this function logged nothing at all, so either it was never
+        // reached or one of its guards returned silently. Say which.
+        main.holeDiag("cp|in ap" + (positioner.applet ? 1 : 0)
+            + " cfg" + (positioner.applet && positioner.applet.configuration ? 1 : 0));
+        if (!positioner.applet || !positioner.applet.configuration) {
+            return;
+        }
+        var cfg = positioner.applet.configuration;
+        var raw = "";
+        try {
+            raw = cfg.changedPositions;
+            main.holeDiag("cp|raw " + String(raw).length);
+        } catch (err) {
+            main.holeDiag("cp|throw " + err);
+            return;
+        }
+        if (!raw || String(raw).length < 3) {
+            return;
+        }
+        var map = null;
+        try {
+            map = JSON.parse(raw);
+        } catch (err) {
+            map = null;
+        }
+        if (!map || typeof map !== "object") {
+            cfg.changedPositions = "";
+            main.holeDiag("cp|unparsable cleared");
+            return;
+        }
+        var perStripe = positioner.perStripe > 0 ? positioner.perStripe : 1;
+        var live = collectUrls();
+        var stripes = 1 + Math.floor((live.length - 1) / perStripe);
+        var keys = Object.keys(map);
+        var dropped = 0;
+        for (var k = 0; k < keys.length; ++k) {
+            var url = keys[k];
+            var v = map[url];
+            var ok = false;
+            if (url.length > 0 && v instanceof Array && v.length >= 3) {
+                var res = String(v[0]);
+                var stripe = parseInt(v[1], 10);
+                var pos = parseInt(v[2], 10);
+                ok = res === resolutionKey()
+                    && live.indexOf(url) !== -1
+                    && isFinite(stripe) && isFinite(pos)
+                    && stripe >= 0 && stripe < stripes
+                    && pos >= 0 && pos < perStripe;
+            }
+            if (!ok) {
+                delete map[url];
+                ++dropped;
+            }
+        }
+        // A delete only ever drops its own entry from this map, so the survivors
+        // keep their old absolute slots and the map grows a hole - measured live:
+        // slots 1,2,3 with slot 0 free while `positions` was dense 0,1,2,3. That
+        // hole is what reappears as a gap when the fence is restored, because the
+        // Positioner restores every URL to its own recorded slot. Renumber each
+        // stripe densely in the existing order: the manual order survives, the
+        // hole does not.
+        var stripesMap = {};
+        for (var kk = 0; kk < keys.length; ++kk) {
+            if (!(map[keys[kk]] instanceof Array)) {
+                continue;
+            }
+            var sv = parseInt(map[keys[kk]][1], 10);
+            var sid = isFinite(sv) ? String(sv) : "0";
+            if (!stripesMap[sid]) {
+                stripesMap[sid] = [];
+            }
+            stripesMap[sid].push(keys[kk]);
+        }
+        var renumbered = 0;
+        var stripeIds = Object.keys(stripesMap);
+        for (var s1 = 0; s1 < stripeIds.length; ++s1) {
+            var group = stripesMap[stripeIds[s1]];
+            group.sort(function (a, b) {
+                return (parseInt(map[a][2], 10) || 0) - (parseInt(map[b][2], 10) || 0);
+            });
+            for (var g1 = 0; g1 < group.length; ++g1) {
+                if (parseInt(map[group[g1]][2], 10) !== g1) {
+                    map[group[g1]][2] = String(g1);
+                    ++renumbered;
+                }
+            }
+        }
+        if (dropped > 0 || renumbered > 0) {
+            var kept = Object.keys(map);
+            cfg.changedPositions = kept.length ? JSON.stringify(map) : "";
+            main.holeDiag("cp|drop" + dropped + " keep" + kept.length
+                + " renum" + renumbered);
+        }
+    }
+
+    // org.kde.trans: temporary diagnostic - the real delegate geometry, which is
+    // the only trustworthy picture of what the user actually sees.
+    function dumpCells(tag) {
+        if (!gridView) {
+            main.holeDiag("cells|" + tag + " noView");
+            return;
+        }
+        var cw = gridView.cellWidth, ch = gridView.cellHeight;
+        var parts = [tag, "c" + gridView.count, "cw" + Math.round(cw),
+            "ch" + Math.round(ch), "w" + Math.round(gridView.width)];
+        for (var i = 0; i < gridView.count && i < 8; ++i) {
+            var it = gridView.itemAtIndex(i);
+            var mi = (it && it.modelIndex !== undefined) ? String(it.modelIndex.row) : "-";
+            var bl = (it && it.blank === true) ? "B" : "-";
+            parts.push(i + ":" + (it ? Math.round(it.x) + "," + Math.round(it.y)
+                + "c" + Math.round(it.x / (cw > 0 ? cw : 1)) + bl + "m" + mi : "null"));
+        }
+        main.holeDiag("cells|" + parts.join(" "));
+    }
+
+    // org.kde.trans: true when a cell inside an occupied row holds no icon. The
+    // delegates report view coordinates, so a cell is (round(x / cellWidth),
+    // floor(y / cellHeight)). A delete leaves the survivors on their old absolute
+    // slots, which makes the GridView dense in VIEW indices while the grid itself
+    // still has an empty cell - firstHole() cannot see that, this can.
+    function hasVisualGap() {
+        if (!gridView || gridView.count < 2) {
+            return false;
+        }
+        var cw = gridView.cellWidth, ch = gridView.cellHeight;
+        if (!(cw > 0) || !(ch > 0) || !(gridView.width > 0)) {
+            return false;
+        }
+        var cols = Math.max(1, Math.floor(gridView.width / cw));
+        var rows = {};
+        for (var i = 0; i < gridView.count; ++i) {
+            var it = gridView.itemAtIndex(i);
+            if (!it) {
+                continue;
+            }
+            // A delegate with `blank === true` is a real, visible cell holding no
+            // icon - that is exactly what a delete leaves behind. Counting only the
+            // delegates with URLs hid the vacated cell and made the grid look dense.
+            var col = Math.round(it.x / cw);
+            var row = Math.floor(it.y / ch);
+            if (col < 0 || col >= cols || row < 0) {
+                continue;
+            }
+            if (!rows[row]) {
+                rows[row] = {};
+            }
+            rows[row][col] = (it.blank === true) ? "blank" : "icon";
+        }
+        var rowKeys = Object.keys(rows).map(function (r) { return parseInt(r, 10); });
+        rowKeys.sort(function (a, b) { return a - b; });
+        if (rowKeys.length === 0) {
+            return false;
+        }
+        var lastRow = rowKeys[rowKeys.length - 1];
+        for (var k = 0; k < rowKeys.length; ++k) {
+            var r = rowKeys[k];
+            var occ = [];
+            for (var c2 = 0; c2 < cols; ++c2) {
+                if (rows[r][c2] === "icon") {
+                    occ.push(c2);
+                }
+            }
+            if (!occ.length) {
+                // A whole row of blanks above the last one is a gap.
+                if (r !== lastRow) {
+                    main.holeDiag("vg|gap emptyrow" + r);
+                    return true;
+                }
+                continue;
+            }
+            var left = occ[0], right = occ[occ.length - 1];
+            for (var c = 0; c < left; ++c) {
+                if (rows[r][c] === "blank") {
+                    main.holeDiag("vg|gap left " + r + "," + c);
+                    return true;
+                }
+            }
+            for (var c3 = left + 1; c3 <= right; ++c3) {
+                if (!rows[r][c3] || rows[r][c3] === "blank") {
+                    main.holeDiag("vg|gap " + r + "," + c3);
+                    return true;
+                }
+            }
+            // The final row may be partial - that is where new icons land, so only
+            // a blank to the LEFT of its icons counts.
+            if (r === lastRow) {
+                for (var c4 = 0; c4 < left; ++c4) {
+                    if (rows[r][c4] === "blank") {
+                        main.holeDiag("vg|gap tail " + r + "," + c4);
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     // org.kde.trans: a delete, or a drag-out to another fence or to Dolphin, is a
@@ -620,19 +1170,24 @@ FocusScope {
         interval: 400
         onTriggered: {
             var urls = collectUrls();
-            // org.kde.trans: listingIsComplete() routes through viewIsSettled(), which
-            // wants a delegate for every slot - impossible while the blank cell a
-            // delete leaves still exists, so the pass retried 12 times and gave up.
-            // Gate on the model instead: it has to be done listing, and the view has
-            // to show at least one real icon.
-            var listingReady = true;
-            try {
-                if (typeof dir.status === "number" && dir.status !== 0) {
-                    listingReady = false; // anything but FolderModel::Ready
-                }
-            } catch (err) {
-            }
-            if (!listingReady || urls.length < 1) {
+            main.holeDiag("tick|n" + urls.length + "|st" + dir.status
+                + "|sm" + main.sortMode + "|pos" + positioner.enabled
+                + "|ready" + (iconState ? iconState.ready : "null")
+                + "|tries" + main.removalTries + "/" + main.holeTries);
+            main.dumpModel("tick");
+            // org.kde.trans: two failed gates, one fix. listingIsComplete() routes
+            // through viewIsSettled(), which wants a delegate for every slot -
+            // impossible while the blank cell a delete leaves still exists. Gating on
+            // dir.status === Ready instead was worse: after an external delete the
+            // FolderModel sits in Listing (status 1) for as long as the gap is
+            // visible, so the pass retried 12 times and never moved anything.
+            // The gate is simply dropped. Positioner::move() (pos-master.cpp:412)
+            // returns -1 and appends the move to m_deferMovePositions while the model
+            // is Listing, and sourceStatusChanged() (pos-master.cpp:579) replays it
+            // through move() the moment the listing finishes - so asking for the move
+            // now is safe and self-applying.
+            if (urls.length < 1) {
+                main.holeDiag("tick|notReady st" + dir.status + "|n" + urls.length);
                 if (main.removalTries < 12) {
                     ++main.removalTries;
                     removalTimer.restart();
@@ -641,6 +1196,7 @@ FocusScope {
             }
             main.removalTries = 0;
             if (!iconState || !iconState.ready) {
+                main.holeDiag("tick|notReady iconState");
                 return;
             }
             // Drop the vanished URLs from the in-memory order and counters first:
@@ -658,9 +1214,13 @@ FocusScope {
                 iconState.save(positioner.applet.configuration, urls,
                     listingIsComplete(urls));
             }
-            // One move per pass: the delegates have to re-lay out before the next
-            // hole can be seen, so close them one at a time until the grid is dense.
-            if (closeOneHole()) {
+            // reflowAfterRemoval() batches every left-shift the current layout asks
+            // for, then reports whether a delegate cell is still empty. A blank only
+            // becomes visible after the view re-lays out, so the re-arm below catches
+            // what the first pass could not see; holeTries bounds it.
+            var moreToDo = reflowAfterRemoval();
+            main.holeDiag("tick|more=" + moreToDo + " tries" + main.holeTries);
+            if (moreToDo) {
                 if (main.holeTries < 25) {
                     ++main.holeTries;
                     removalTimer.restart();
@@ -2101,8 +2661,11 @@ FocusScope {
                     }
                     // org.kde.trans: heal a hole that an older build left in the saved
                     // grid - a delete before this hook existed reserved the cell for
-                    // good, and nothing else ever closes it again.
-                    if (firstHole() !== -1) {
+                    // good, and nothing else ever closes it again. The stale per-URL
+                    // overrides are dropped first, because they are what pins the
+                    // surviving icons one cell to the right of their dense model row.
+                    repairChangedPositions();
+                    if (hasVisualGap()) {
                         main.holeTries = 0;
                         removalTimer.restart();
                     }
@@ -2113,6 +2676,12 @@ FocusScope {
             // produces (there is no listing completed for it), so this is where the
             // grid has to be compacted again.
             onRowsRemoved: {
+                main.holeDiag("rowsRemoved|exp" + root.expanded
+                    + "|pos" + positioner.enabled
+                    + "|ready" + (iconState ? iconState.ready : "null")
+                    + "|sm" + main.sortMode);
+                main.dumpModel("rowsRemoved");
+                main.dumpCells("atRemove");
                 if (root.expanded && positioner.enabled && iconState && iconState.ready) {
                     main.holeTries = 0;
                     removalTimer.restart();
@@ -2339,5 +2908,9 @@ FocusScope {
         }
         // org.kde.trans: from here on an IconState change is a real user action.
         folderViewCompleted = true;
+        if (!main.probed) {
+            main.probed = true;
+            main.probeModelApi();
+        }
     }
 }

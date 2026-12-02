@@ -55,6 +55,22 @@
         <default></default>
     </entry>
 
+    <!-- org.kde.trans: TEMPORARY diagnostic for the delete-gap reflow. console.* from this
+         applet never reaches the journal and Plasmoid.storage writes nothing on this host,
+         so the only channel that works is a hidden String entry in our own config group.
+         Remove together with the holeDiag() calls in ui/FolderView.qml. -->
+    <entry name="holeDiag" type="String" hidden="true">
+        <default></default>
+    </entry>
+
+    <!-- org.kde.trans: TEMPORARY diagnostic that describes Plasma's FolderModel
+         itself (row count + which rows are blanks), to decide whether the cell a
+         delete leaves behind is a model row or only a view slot. Remove together
+         with the modelDiag()/dumpModel() calls in ui/FolderView.qml. -->
+    <entry name="modelDiag" type="String" hidden="true">
+        <default></default>
+    </entry>
+
 
     <!-- org.kde.trans: per-icon state, kept in memory for the whole plasmashell session and
          wiped from disk as soon as it has been read (see ui/IconState.qml). All of them hold
