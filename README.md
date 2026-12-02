@@ -37,7 +37,7 @@ release](../../releases/latest) and either:
 - run:
 
   ```bash
-  kpackagetool6 --type Plasma/Applet --install org.kde.trans-1.0.29.plasmoid
+  kpackagetool6 --type Plasma/Applet --install org.kde.trans-1.0.45.plasmoid
   ```
 
 ### Option B — from a git checkout
