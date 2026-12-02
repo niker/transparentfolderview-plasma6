@@ -2,7 +2,7 @@
 
 All notable changes to the Transparent Folder View plasmoid.
 
-## Unreleased
+## 1.0.45
 
 ### Performance
 
