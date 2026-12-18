@@ -153,11 +153,6 @@ Item {
     function desktopEntryText(urlString) {
         const candidates = entryUrlCandidates(urlString);
 
-        main.entryDiagCandidates = candidates;
-        main.entryDiagStatus = -1;
-        main.entryDiagReady = -1;
-        main.entryDiagCand = -1;
-
         for (let i = 0; i < candidates.length; ++i) {
             try {
                 const xhr = new XMLHttpRequest();
@@ -165,21 +160,14 @@ Item {
                 xhr.open("GET", candidates[i], false);
                 xhr.send();
 
-                main.entryDiagStatus = xhr.status;
-                main.entryDiagReady = xhr.readyState;
-
                 // file:// reads report status 0 on most Qt builds, but not every build
                 // reports 0 or 200 when it succeeds - trust the body, not the status.
                 if (xhr.responseText && xhr.responseText.length > 0) {
-                    main.entryDiagNote = "read";
-                    main.entryDiagCand = i;
                     return xhr.responseText;
                 }
-
-                main.entryDiagNote = "blank";
             } catch (e) {
-                // Qt >= 6.11 refuses a local-file GET outright and throws here.
-                main.entryDiagNote = "throw:" + ((e && e.message) ? e.message : String(e));
+                // Qt >= 6.11 refuses a local-file GET outright and throws here; trying
+                // again cannot change that, so give up for the whole delegate.
                 main.entryReadBlocked = true;
             }
         }
@@ -360,13 +348,6 @@ Item {
     // extension hidden, which no longer matches the file name and used to defeat the old
     // "is this the literal file name?" test.
 
-    // TEMP DIAG: how the last read of the entry ended up ("read", "blank" or "throw:...").
-    property string entryDiagNote: ""
-    property bool entryDiagLogged: false
-    property var entryDiagCandidates: []
-    property int entryDiagStatus: -1
-    property int entryDiagReady: -1
-    property int entryDiagCand: -1
     property int resolveAttempt: 0
 
     // A local read that Qt outright refuses never becomes readable by trying again, so stop
@@ -406,52 +387,10 @@ Item {
         }
 
         if (main.modelResolvedName) {
-            main.entryDiagNote = "model";
-            entryDiag(entryUrl, "", { name: "", icon: "" });
             return { name: "", icon: "" };
         }
 
-        const text = desktopEntryText(entryUrl);
-        const found = parseDesktopEntry(text);
-        entryDiag(entryUrl, text, found);
-        return found;
-    }
-
-    // TEMP DIAG (test build): one PUT per resolve attempt into /tmp so a machine we cannot
-    // debug remotely leaves evidence. A file:// PUT is blocked on Qt >= 6.11 just like the
-    // GET is, so the same line also goes to the journal once per delegate - that channel
-    // survives there. Strip before release.
-    function entryDiag(urlString, text, found)
-    {
-        const line = JSON.stringify({
-            file: fileNameOf(urlString),
-            read: text.length,
-            name: found.name,
-            icon: found.icon,
-            display: main.rawDisplay(),
-            note: main.entryDiagNote,
-            st: main.entryDiagStatus,
-            rs: main.entryDiagReady,
-            cand: main.entryDiagCand,
-            url: urlString,
-            cands: main.entryDiagCandidates.join(" | "),
-            root: main.entryRootUrl,
-            mapped: main.desktopEntryFileUrl(urlString),
-            resolved: main.modelResolvedName,
-            locale: Qt.locale().name
-        });
-
-        try {
-            const put = new XMLHttpRequest();
-            put.open("PUT", "file:///tmp/trans-entry.log", false);
-            put.send(line + "\n");
-        } catch (e) {
-        }
-
-        if (!main.entryDiagLogged && text.length === 0) {
-            main.entryDiagLogged = true;
-            console.warn("org.kde.trans entry:", line);
-        }
+        return parseDesktopEntry(desktopEntryText(entryUrl));
     }
 
     // A read that failed must not stick: at (re)start kdeinit/kioslave may still be coming

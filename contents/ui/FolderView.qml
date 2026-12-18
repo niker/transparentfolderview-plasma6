@@ -173,25 +173,6 @@ FocusScope {
         return (rel > 0.55) ? 2 : 1;
     }
 
-    // A debug list of the rows the model currently reports as selected, as
-    // "slot:row:name" - the delegate highlight follows exactly this state.
-    function selectedList(tag) {
-        var s = "";
-        for (var i = 0; i < gridView.count; ++i) {
-            var item = gridView.itemAtIndex(i);
-            if (!item || item.blank === true) {
-                continue;
-            }
-            var row = positioner.map(item.index);
-            if (dir.isSelected(row)) {
-                s += " " + i + ":" + row + ":"
-                   + String(item.entryUrl).split("/").pop();
-            }
-        }
-        console.log("[TRANSDBG] " + tag + " sel=" + s);
-        return s;
-    }
-
     // org.kde.trans: a *policy* pass (the "Most used" re-rank, or the manual-order
     // restore) is not a drag - nobody grabbed an icon whose new slot should stay
     // highlighted. Positioner::move() returns the landing slot and applyOrder()
@@ -270,9 +251,6 @@ FocusScope {
         if (row !== -1) {
             dir.setSelected(row);
         }
-
-        console.log("[TRANSDBG] NORM row=" + row);
-        selectedList("NORM-after");
     }
 
     // Slot index to hand to IconState.moveInOrder(), which splices the entry out and
