@@ -15,6 +15,7 @@ import org.kde.plasma.extras as PlasmaExtras
 import org.kde.kirigami 2.20 as Kirigami
 import org.kde.ksvg 1.0 as KSvg
 import org.kde.kquickcontrolsaddons 2.0
+import org.kde.private.desktopcontainment.folder as Folder
 
 Item {
     id: main
@@ -179,6 +180,7 @@ Item {
             } catch (e) {
                 // Qt >= 6.11 refuses a local-file GET outright and throws here.
                 main.entryDiagNote = "throw:" + ((e && e.message) ? e.message : String(e));
+                main.entryReadBlocked = true;
             }
         }
 
@@ -299,16 +301,13 @@ Item {
     property string entryRootUrl: ""
 
     // XMLHttpRequest only speaks file/http/https, so a desktop:/ shortcut - exactly what the
-    // desktop containment hands us - can never be read and stays untranslated. The model knows
-    // where desktop:/ lives, so rebuild the same path as a file:// url we can open.
+    // desktop containment hands us - can never be read and stays untranslated. Plasma's own
+    // DesktopSchemeHelper knows where desktop:/ lives on disk, which is the only way to find
+    // out here: the model's resolvedUrl stays empty for a desktop:/ fence. Older Plasma does
+    // not ship the helper at all and newer Plasma removed it again, so keep the root-url path
+    // as a fallback and treat every step as optional.
     function desktopEntryFileUrl(urlString) {
         if (!urlString.startsWith("desktop:/")) {
-            return "";
-        }
-
-        const root = main.entryRootUrl;
-
-        if (!root.startsWith("file://")) {
             return "";
         }
 
@@ -319,6 +318,30 @@ Item {
         }
 
         if (relative === "") {
+            return "";
+        }
+
+        const helper = (typeof Folder !== "undefined" && Folder.DesktopSchemeHelper)
+            ? Folder.DesktopSchemeHelper
+            : null;
+
+        if (helper && typeof helper.getFileUrl === "function") {
+            try {
+                // getFileUrl() answers with a plain local path, not a url, and only for the
+                // primary desktop folder - exactly what a desktop:/ fence is rooted in.
+                const localPath = helper.getFileUrl(urlString);
+
+                if (typeof localPath === "string" && localPath.startsWith("/")) {
+                    return "file://" + localPath.replace(/\/+/g, "/");
+                }
+            } catch (e) {
+                // helper missing or refusing: fall through to the model's root url
+            }
+        }
+
+        const root = main.entryRootUrl;
+
+        if (!root.startsWith("file://")) {
             return "";
         }
 
@@ -345,6 +368,35 @@ Item {
     property int entryDiagReady: -1
     property int entryDiagCand: -1
     property int resolveAttempt: 0
+
+    // A local read that Qt outright refuses never becomes readable by trying again, so stop
+    // retrying for the whole delegate once that happened.
+    property bool entryReadBlocked: false
+
+    // Whether Plasma resolved the entry itself. The display role is the application's own
+    // (possibly localised) name as soon as KFileItem accepts the *.desktop file; it is then
+    // neither the file name nor the file name without its suffix, and the icon comes from the
+    // same parse - so there is nothing left to read from disk. Skipping the read matters on
+    // Qt >= 6.11, where a local-file GET needs QML_XHR_ALLOW_FILE_READ=1 to be allowed at all.
+    readonly property bool modelResolvedName: {
+        const display = main.rawDisplay();
+        const url = main.entryUrl;
+
+        if (typeof url !== "string" || !url.endsWith(".desktop") || typeof display !== "string") {
+            return false;
+        }
+
+        const fileName = main.fileNameOf(url);
+
+        if (display === fileName) {
+            return false;
+        }
+
+        const stripped = fileName.substring(0, fileName.length - ".desktop".length);
+
+        return display !== stripped;
+    }
+
     property var desktopEntry: resolveDesktopEntry()
 
     function resolveDesktopEntry()
@@ -352,6 +404,13 @@ Item {
         if (!entryUrl.endsWith(".desktop")) {
             return { name: "", icon: "" };
         }
+
+        if (main.modelResolvedName) {
+            main.entryDiagNote = "model";
+            entryDiag(entryUrl, "", { name: "", icon: "" });
+            return { name: "", icon: "" };
+        }
+
         const text = desktopEntryText(entryUrl);
         const found = parseDesktopEntry(text);
         entryDiag(entryUrl, text, found);
@@ -376,6 +435,9 @@ Item {
             cand: main.entryDiagCand,
             url: urlString,
             cands: main.entryDiagCandidates.join(" | "),
+            root: main.entryRootUrl,
+            mapped: main.desktopEntryFileUrl(urlString),
+            resolved: main.modelResolvedName,
             locale: Qt.locale().name
         });
 
@@ -398,7 +460,8 @@ Item {
         id: entryRetry
         interval: 300
         repeat: true
-        running: main.entryUrl.endsWith(".desktop") && main.desktopEntry.name === ""
+        running: main.entryUrl.endsWith(".desktop") && !main.modelResolvedName
+            && !main.entryReadBlocked && main.desktopEntry.name === ""
             && main.resolveAttempt < 10
         onTriggered: {
             main.resolveAttempt++;
@@ -408,6 +471,7 @@ Item {
 
     onEntryUrlChanged: {
         main.resolveAttempt = 0;
+        main.entryReadBlocked = false;
         main.desktopEntry = main.resolveDesktopEntry();
     }
 
