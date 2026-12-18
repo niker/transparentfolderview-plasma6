@@ -432,7 +432,11 @@ FocusScope {
             readonly property bool showPin: root.isPopup && root.compactRepresentationItem && root.compactRepresentationItem.visible
 
             width: parent.width
-            height: active ? labelHeight : 0
+            // org.kde.trans: the band has to be taller than the caption. labelHeight is a
+            // fixed icon-size constant, and with font scaling or tall fonts the text's own
+            // line height exceeds it, so the glyphs spilled out of the darker rectangle.
+            // Grow the band to the rendered text plus a spacing above and below instead.
+            height: active ? Math.max(labelHeight, Math.round(text.contentHeight) + Kirigami.Units.smallSpacing * 2) : 0
 
             visible: plasmoid.configuration.showTitle? active : false
 
@@ -502,7 +506,7 @@ FocusScope {
                 height: parent.height
 
                 horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignTop
+                verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideMiddle
                 text: folderViewLayerComponent.fenceTitle
                 font.underline: labelMouseArea.containsMouse
