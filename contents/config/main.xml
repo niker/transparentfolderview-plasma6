@@ -118,8 +118,8 @@
       <default>false</default>
     </entry>
     <entry name="sortMode" type="Int">
-      <label>How Folder View icons are sorted: 0 = Unsorted, 1 = Name, 2 = Size, 3 = Type, 4 = Date</label>
-      <default>0</default>
+      <label>How Folder View icons are sorted: -1 = Manual (drag to reorder), 0 = Name, 2 = Size, 3 = Type, 4 = Date</label>
+      <default>-1</default>
     </entry>
     <entry name="sortDesc" type="Bool">
       <label>Whether to sort Folder View icons descending instead of ascending.</label>
