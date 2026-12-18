@@ -85,20 +85,31 @@ Item {
     }
 
     function desktopEntryText(urlString) {
-        try {
-            const xhr = new XMLHttpRequest();
-            // synchronous on purpose: desktop-sized text files, resolved once per delegate
-            xhr.open("GET", urlString, false);
-            xhr.send();
+        const candidates = [urlString];
 
-            if (xhr.status !== 0 && xhr.status !== 200) {
-                return "";
-            }
-
-            return xhr.responseText;
-        } catch (e) {
-            return "";
+        // model.url.toString() is normally percent-encoded already; if it carries raw
+        // spaces (some KDirModel builds hand back the decoded path) retry encoded.
+        if (urlString.startsWith("file://") && urlString.indexOf("%") === -1 && / /.test(urlString)) {
+            candidates.push(urlString.replace(/ /g, "%20"));
         }
+
+        for (let i = 0; i < candidates.length; ++i) {
+            try {
+                const xhr = new XMLHttpRequest();
+                // synchronous on purpose: desktop-sized text files, resolved once per delegate
+                xhr.open("GET", candidates[i], false);
+                xhr.send();
+
+                // file:// reads report status 0 on most Qt builds, but not every build
+                // reports 0 or 200 when it succeeds - trust the body, not the status.
+                if (xhr.responseText && xhr.responseText.length > 0) {
+                    return xhr.responseText;
+                }
+            } catch (e) {
+            }
+        }
+
+        return "";
     }
 
     // strips the backslash escapes of the freedesktop entry format
@@ -115,7 +126,9 @@ Item {
         });
     }
 
-    // returns ({ name: "", icon: "" }) when the entry carries nothing usable
+    // returns ({ name: "", icon: "" }) when the entry carries nothing usable. Name and
+    // Icon are resolved the way KLocalizedString does it: exact locale first, then bare
+    // language, then the untranslated value; GenericName is a last-resort name fallback.
     function parseDesktopEntry(text) {
         const found = { name: "", icon: "" };
 
@@ -123,16 +136,8 @@ Item {
             return found;
         }
 
-        const locale = Qt.locale();
-        const langs = [locale.name, locale.name.split("_")[0]].filter((v, i, a) => v && a.indexOf(v) === i);
-        const wanted = {};
-
-        for (let i = 0; i < langs.length; ++i) {
-            wanted["Name[" + langs[i] + "]"] = "name";
-            wanted["Icon[" + langs[i] + "]"] = "icon";
-        }
-
         let inMainGroup = false;
+        const entries = {};
         const lines = text.split(/\r?\n/);
 
         for (let i = 0; i < lines.length; ++i) {
@@ -160,19 +165,45 @@ Item {
                 continue;
             }
 
-            if (key === "Name") {
-                if (!found.name) {
-                    found.name = unescapeEntryValue(value);
-                }
-            } else if (key === "Icon") {
-                if (!found.icon) {
-                    found.icon = unescapeEntryValue(value);
-                }
-            } else if (wanted[key] !== undefined) {
-                found[wanted[key]] = unescapeEntryValue(value);
+            const bracket = key.indexOf("[");
+            const close = key.indexOf("]", bracket + 1);
+            const base = (bracket === -1) ? key : key.substring(0, bracket);
+            const lang = (bracket !== -1 && close > bracket) ? key.substring(bracket + 1, close) : "";
+
+            if (base !== "Name" && base !== "Icon" && base !== "GenericName") {
+                continue;
+            }
+
+            if (entries[base] === undefined) {
+                entries[base] = {};
+            }
+
+            if (entries[base][lang] === undefined) {
+                entries[base][lang] = unescapeEntryValue(value);
             }
         }
 
+        const localeName = Qt.locale().name;
+        const langs = [localeName, localeName.split("_")[0]].filter((v, i, a) => v && a.indexOf(v) === i);
+
+        function pickLocalized(base) {
+            const map = entries[base];
+
+            if (map === undefined) {
+                return "";
+            }
+
+            for (let i = 0; i < langs.length; ++i) {
+                if (map[langs[i]] !== undefined) {
+                    return map[langs[i]];
+                }
+            }
+
+            return map[""] !== undefined ? map[""] : "";
+        }
+
+        found.name = pickLocalized("Name") || pickLocalized("GenericName");
+        found.icon = pickLocalized("Icon");
         return found;
     }
 
@@ -205,7 +236,26 @@ Item {
         }
         const text = desktopEntryText(entryUrl);
         const found = parseDesktopEntry(text);
+        entryDiag(entryUrl, text, found);
         return found;
+    }
+
+    // TEMP DIAG (1.0.46 test build): one PUT per resolve attempt into /tmp so the
+    // machine we cannot debug remotely leaves evidence. Strip before release.
+    function entryDiag(urlString, text, found)
+    {
+        try {
+            const put = new XMLHttpRequest();
+            put.open("PUT", "file:///tmp/trans-entry.log", false);
+            put.send(JSON.stringify({
+                file: fileNameOf(urlString),
+                read: text.length,
+                name: found.name,
+                icon: found.icon,
+                locale: Qt.locale().name
+            }) + "\n");
+        } catch (e) {
+        }
     }
 
     // A read that failed must not stick: at (re)start kdeinit/kioslave may still be coming
