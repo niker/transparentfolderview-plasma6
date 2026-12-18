@@ -2,6 +2,35 @@
 
 All notable changes to the Transparent Folder View plasmoid.
 
+## 1.0.46
+
+### Improvements
+
+- Application shortcuts (`*.desktop` files) now show the name and icon the
+  desktop itself would show, not the file name. The shortcut is read in your
+  system language: a localized `Name[cs]` is used when bare `Name=` is absent,
+  exactly like Plasma's own desktop, and a shortcut without an `Icon=` falls
+  back to the icon Plasma picks for it. Shortcuts whose file name contains
+  spaces are resolved too.
+- New folder views start in **Manual** icon order instead of sorting by name,
+  so icons can be dragged straight away: drop an icon on the left or right
+  edge of a neighbour to place it before or after it (dropping on the middle
+  opens the file). Manual order is kept across restarts, and files that
+  appear later are appended at the end. Existing fences keep whatever sort
+  you chose for them.
+- A new folder view now defaults to a **black background at 30 %** opacity,
+  which suits most wallpapers.
+
+### Bug fixes
+
+- Adding a new folder view no longer resets the settings of the existing
+  ones. Every fence used to write its layout and diagnostics back to the
+  Plasma configuration on each startup pass and after each move; those
+  writes landed while Plasma was renumbering containments for the new
+  fence, and whole config groups were rewritten from defaults. The fence
+  now writes only when a value has really changed, and the diagnostic
+  logging is silent unless switched on by hand.
+
 ## 1.0.45
 
 ### Performance
