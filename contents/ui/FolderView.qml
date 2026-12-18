@@ -598,6 +598,13 @@ FocusScope {
     // contents/config/main.xml). Records one compact line per decision of the
     // delete-reflow path, newest last, capped so the config file stays sane.
     function holeDiag(msg) {
+        // org.kde.trans: silent unless the entry already exists on disk (seed it by
+        // hand to debug). Unconditional writes made every move/delete a config save,
+        // and a save racing Plasma's containment renumbering is a prime suspect for
+        // the historic "adding a fence reset the other fences" clobber.
+        if (String(Plasmoid.configuration.holeDiag ?? "") === "") {
+            return;
+        }
         try {
             var prev = String(Plasmoid.configuration.holeDiag ?? "");
             var line = Date.now() + ":" + msg;
@@ -612,6 +619,10 @@ FocusScope {
     // contents/config/main.xml). Describes the MODEL, not our view: how many rows
     // Plasma's FolderModel exposes and which of them are blanks.
     function modelDiag(msg) {
+        // org.kde.trans: silent unless the entry already exists on disk, see holeDiag.
+        if (String(Plasmoid.configuration.modelDiag ?? "") === "") {
+            return;
+        }
         try {
             var prev = String(Plasmoid.configuration.modelDiag ?? "");
             var line = Date.now() + ":" + msg;

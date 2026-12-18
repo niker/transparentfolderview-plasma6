@@ -205,12 +205,21 @@ ContainmentItem {
     }
 
     function storeGeometry(rect) {
-        Plasmoid.configuration.savedGeometry = [
+        var next = [
             Math.round(rect.x),
             Math.round(rect.y),
             Math.round(rect.width),
             Math.round(rect.height)
         ].join(",");
+
+        // org.kde.trans: never write an unchanged value. Healing used to store on every
+        // startup pass; each write dirties the applet config and invites a save during
+        // Plasma's own layout save, which is where sibling settings were clobbered.
+        if (next === String(Plasmoid.configuration.savedGeometry ?? "")) {
+            return;
+        }
+
+        Plasmoid.configuration.savedGeometry = next;
     }
 
     // the parent containment's AppletsLayout, reachable through our container
