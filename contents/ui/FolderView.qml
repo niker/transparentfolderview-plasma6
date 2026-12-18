@@ -2241,6 +2241,11 @@ FocusScope {
                     /*NEW...*/
                     id: foldericonos
                     visible: iconos
+
+                    // org.kde.trans: XMLHttpRequest cannot read a desktop:/ url at all, and that
+                    // is what the desktop containment hands us. The model knows where desktop:/
+                    // lives, so pass the resolved root down to rebuild a readable file:// url.
+                    entryRootUrl: dir.resolvedUrl ? dir.resolvedUrl.toString() : ""
                     /*...NEW*/
                     width: gridView.cellWidth
                     height: gridView.cellHeight

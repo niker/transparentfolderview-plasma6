@@ -60,7 +60,10 @@ Item {
     // that are symlinks into ~/.local/share/applications fall back to the literal file name,
     // so we resolve Name/Icon from the file ourselves in exactly that case.
     function rawDisplay() {
-        return main.blank ? "" : model.display;
+        const display = main.blank ? "" : model.display;
+
+        // delegates are recycled: while the model resets a role can read back undefined
+        return typeof display === "string" ? display : "";
     }
 
     function fileNameOf(urlString) {
@@ -111,10 +114,15 @@ Item {
             }
         }
 
-        add(urlString);
+        function addPathVariants(candidate) {
+            add(candidate);
 
-        const parts = /^(file:\/\/[^/]*)(\/.*)$/.exec(urlString);
-        if (parts) {
+            const parts = /^(file:\/\/[^/]*)(\/.*)$/.exec(candidate);
+
+            if (!parts) {
+                return;
+            }
+
             const head = parts[1];
             const decodedPath = decodeUrlPath(parts[2]);
             const decoded = head + decodedPath;
@@ -126,11 +134,17 @@ Item {
             }
         }
 
-        // model.url.toString() is normally percent-encoded already; if it carries raw spaces
-        // (some KDirModel builds hand back the decoded path) retry encoded.
-        if (urlString.startsWith("file://") && urlString.indexOf("%") === -1 && / /.test(urlString)) {
-            add(urlString.replace(/ /g, "%20"));
+        // desktop:/ first: that scheme can never be read, and a refused local read comes back
+        // blank instead of throwing, so trying it would only cost a round trip.
+        const mapped = main.desktopEntryFileUrl(urlString);
+
+        if (mapped !== "") {
+            addPathVariants(mapped);
         }
+
+        // model.url.toString() is normally percent-encoded already; if it carries raw spaces
+        // (some KDirModel builds hand back the decoded path) the variants above cover both.
+        addPathVariants(urlString);
 
         return candidates;
     }
@@ -280,6 +294,43 @@ Item {
     // file name stuck for the whole lifetime of the delegate.
     property string entryUrl: itemUrlString()
 
+    // Where the view's root url resolves to (file:///home/user/Desktop for a desktop:/ fence).
+    // FolderView binds it to the model; empty until the model has resolved its url.
+    property string entryRootUrl: ""
+
+    // XMLHttpRequest only speaks file/http/https, so a desktop:/ shortcut - exactly what the
+    // desktop containment hands us - can never be read and stays untranslated. The model knows
+    // where desktop:/ lives, so rebuild the same path as a file:// url we can open.
+    function desktopEntryFileUrl(urlString) {
+        if (!urlString.startsWith("desktop:/")) {
+            return "";
+        }
+
+        const root = main.entryRootUrl;
+
+        if (!root.startsWith("file://")) {
+            return "";
+        }
+
+        let relative = urlString.substring("desktop:".length);
+
+        while (relative.startsWith("/")) {
+            relative = relative.substring(1);
+        }
+
+        if (relative === "") {
+            return "";
+        }
+
+        let base = root;
+
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length - 1);
+        }
+
+        return base + "/" + relative;
+    }
+
     // Resolves Name/Icon from the entry itself. A *.desktop file is always parsed when we
     // can read it - Plasma only hands us the friendly name when its own KFileItem accepts
     // the entry, and when it does not, the display role gives us the file name with the
@@ -367,8 +418,13 @@ Item {
     // base name instead of "Hry.desktop". A parsed Name= always still wins over this.
     function fallbackEntryName() {
         const display = main.rawDisplay();
+        const url = main.entryUrl;
 
-        if (!main.entryUrl.endsWith(".desktop") || !display.endsWith(".desktop")) {
+        if (typeof url !== "string" || typeof display !== "string") {
+            return "";
+        }
+
+        if (!url.endsWith(".desktop") || !display.endsWith(".desktop")) {
             return "";
         }
 
