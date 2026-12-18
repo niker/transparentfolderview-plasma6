@@ -272,16 +272,39 @@ ContainmentItem {
             return;
         }
 
-        // first ask the layout for the geometry it has in its own config ...
+        // org.kde.trans: find out who actually owns a record for this applet. Push our
+        // value in first, then let the parent layout overwrite the rect from its own
+        // config. If the rect moves again Plasma does have an entry for us, and it is the
+        // fresher one: it is rewritten whenever the user resizes the fence, while our copy
+        // only follows tracked changes. Adopting it is what stops a stale record from
+        // dragging a resized fence back to its old geometry at every login.
+        container.x = stored.x;
+        container.y = stored.y;
+        container.width = stored.width;
+        container.height = stored.height;
+
         layout?.restoreItem(container);
 
-        // ... and if that was not our record, apply ours
-        if (Math.abs(container.width - stored.width) > 1
-                || Math.abs(container.height - stored.height) > 1) {
-            container.x = stored.x;
-            container.y = stored.y;
-            container.width = stored.width;
-            container.height = stored.height;
+        const after = Qt.rect(container.x, container.y, container.width, container.height);
+
+        // The size AppletsLayout falls back to when it has nothing saved is never smaller
+        // than its own minimum, and that fallback is exactly the inflation this code exists
+        // to fight - so a value sitting on that floor still loses to our record.
+        const floorW = layout?.minimumItemWidth ?? -1;
+        const floorH = layout?.minimumItemHeight ?? -1;
+        const looksInflated = (floorW >= 0 && after.width <= floorW + 1)
+            || (floorH >= 0 && after.height <= floorH + 1);
+
+        if (Math.abs(after.width - stored.width) > 1
+                || Math.abs(after.height - stored.height) > 1) {
+            if (looksInflated) {
+                container.x = stored.x;
+                container.y = stored.y;
+                container.width = stored.width;
+                container.height = stored.height;
+            } else {
+                root.storeGeometry(after);
+            }
         }
 
         root.geometryHealed = true;
@@ -341,6 +364,24 @@ ContainmentItem {
                 root.healGeometry();
             } catch (e) {
                 root.geometryAttempts++;
+            }
+        }
+    }
+
+    // org.kde.trans: the record only helps if it follows the user. trackGeometry() used to
+    // have no caller at all, so savedGeometry froze at whatever the fence measured when it
+    // was first healed and healGeometry() pushed that stale value over Plasma's fresh
+    // restore on every later login - a fence you had just resized came back smaller and
+    // somewhere else after re-logging. AppletsLayout emits no resize signal, so polling
+    // the container we already hold is the only hook available.
+    Timer {
+        id: geometryTrackTimer
+        interval: 2000
+        running: !root.isPopup && root.geometryHealed
+        onTriggered: {
+            try {
+                root.trackGeometry();
+            } catch (e) {
             }
         }
     }
