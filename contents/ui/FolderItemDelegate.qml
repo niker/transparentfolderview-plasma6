@@ -103,9 +103,14 @@ Item {
                 // file:// reads report status 0 on most Qt builds, but not every build
                 // reports 0 or 200 when it succeeds - trust the body, not the status.
                 if (xhr.responseText && xhr.responseText.length > 0) {
+                    main.entryDiagNote = "read";
                     return xhr.responseText;
                 }
+
+                main.entryDiagNote = "blank";
             } catch (e) {
+                // Qt >= 6.11 refuses a local-file GET outright and throws here.
+                main.entryDiagNote = "throw:" + ((e && e.message) ? e.message : String(e));
             }
         }
 
@@ -226,6 +231,10 @@ Item {
     // the entry, and when it does not, the display role gives us the file name with the
     // extension hidden, which no longer matches the file name and used to defeat the old
     // "is this the literal file name?" test.
+
+    // TEMP DIAG: how the last read of the entry ended up ("read", "blank" or "throw:...").
+    property string entryDiagNote: ""
+    property bool entryDiagLogged: false
     property int resolveAttempt: 0
     property var desktopEntry: resolveDesktopEntry()
 
@@ -240,21 +249,32 @@ Item {
         return found;
     }
 
-    // TEMP DIAG (1.0.46 test build): one PUT per resolve attempt into /tmp so the
-    // machine we cannot debug remotely leaves evidence. Strip before release.
+    // TEMP DIAG (test build): one PUT per resolve attempt into /tmp so a machine we cannot
+    // debug remotely leaves evidence. A file:// PUT is blocked on Qt >= 6.11 just like the
+    // GET is, so the same line also goes to the journal once per delegate - that channel
+    // survives there. Strip before release.
     function entryDiag(urlString, text, found)
     {
+        const line = JSON.stringify({
+            file: fileNameOf(urlString),
+            read: text.length,
+            name: found.name,
+            icon: found.icon,
+            display: main.rawDisplay(),
+            note: main.entryDiagNote,
+            locale: Qt.locale().name
+        });
+
         try {
             const put = new XMLHttpRequest();
             put.open("PUT", "file:///tmp/trans-entry.log", false);
-            put.send(JSON.stringify({
-                file: fileNameOf(urlString),
-                read: text.length,
-                name: found.name,
-                icon: found.icon,
-                locale: Qt.locale().name
-            }) + "\n");
+            put.send(line + "\n");
         } catch (e) {
+        }
+
+        if (!main.entryDiagLogged && text.length === 0) {
+            main.entryDiagLogged = true;
+            console.warn("org.kde.trans entry:", line);
         }
     }
 
@@ -277,7 +297,24 @@ Item {
         main.desktopEntry = main.resolveDesktopEntry();
     }
 
-    property string displayName: (desktopEntry.name !== "") ? desktopEntry.name : rawDisplay()
+    // Last-resort label for an entry we could not read. Plasma hides the extension of a
+    // *.desktop file only when its own KFileItem accepted it as an application; when it did
+    // not, the display role is the bare file name. On Qt >= 6.11 the local-file read above
+    // is refused outright, so that literal name is all we get: drop the suffix and show the
+    // base name instead of "Hry.desktop". A parsed Name= always still wins over this.
+    function fallbackEntryName() {
+        const display = main.rawDisplay();
+
+        if (!main.entryUrl.endsWith(".desktop") || !display.endsWith(".desktop")) {
+            return "";
+        }
+
+        const base = display.substring(0, display.length - ".desktop".length);
+        return base.trim() === "" ? "" : base;
+    }
+
+    property string displayName: (desktopEntry.name !== "") ? desktopEntry.name
+        : (fallbackEntryName() !== "" ? fallbackEntryName() : rawDisplay())
 
     // Icon of the entry. `model.decoration` is what the stock delegate hands to the
     // icon item - in this Plasma build it is a QIcon, not an icon name, so it must be
