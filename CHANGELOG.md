@@ -2,6 +2,29 @@
 
 All notable changes to the Transparent Folder View plasmoid.
 
+## 1.0.51
+
+### Improvements
+
+- Application shortcuts (`*.desktop` files) now look right on every Qt
+  version. When Plasma has already resolved a shortcut - which it does for
+  fences pointed at `desktop:/` - its own name and icon are taken as they
+  are and the file is never read, so localized names and game icons survive
+  on Plasma 6.7 / Qt 6.11, where reading a local file from QML is refused by
+  default. Where Plasma does hand over the raw file, the shortcut is now
+  located through its real path instead of only the URL the model reports,
+  and a shortcut that still cannot be read is shown with its `.desktop`
+  suffix removed rather than as a literal file name.
+- The title of a fence shows the **name of its folder** instead of the whole
+  path, and it now sits on its own band above the icons instead of covering
+  the first row. Custom titles and "no label" behave as before.
+
+### Cleanup
+
+- The temporary logging added while tracking down the shortcut problem is
+  gone: nothing is written to the journal or to `/tmp` anymore, and the
+  reader no longer retries a local file that Qt refuses outright.
+
 ## 1.0.46
 
 ### Improvements
