@@ -2,6 +2,20 @@
 
 All notable changes to the Transparent Folder View plasmoid.
 
+## 1.0.52
+
+### Fixes
+
+- A fence no longer jumps back to an older position and size every time you
+  log out or restart Plasma. The geometry the plasmoid remembered for itself
+  was never refreshed after the first repair, so it kept pulling the fence
+  back to that stale rectangle; it now defers to Plasma's own geometry record
+  when Plasma really has one, and keeps its own record in step with manual
+  moves and resizes.
+- The title band is sized to the caption instead of to a fixed icon size, so
+  the text no longer hangs out of the darker background when fonts are scaled
+  up or the font is tall.
+
 ## 1.0.51
 
 ### Improvements
