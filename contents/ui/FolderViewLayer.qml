@@ -76,7 +76,7 @@ FocusScope {
     Binding {
         target: Plasmoid
         property: "title"
-        value: labelGenerator.displayLabel
+        value: folderViewLayerComponent.fenceTitle
         restoreMode: Binding.RestoreBinding
     }
 
@@ -87,6 +87,45 @@ FocusScope {
         rtl: (Qt.application.layoutDirection === Qt.RightToLeft)
         labelMode: Plasmoid.configuration.labelMode || (isContainment ? 0 : 1)
         labelText: Plasmoid.configuration.labelText
+    }
+
+    // org.kde.trans: a fence is a window onto one folder, and the stock label modes
+    // read like a location bar - mode 1 renders a "friendly" path relative to the
+    // closest Places entry, mode 2 the whole path. Neither is what a title should say,
+    // so show only the last component of the URL and keep the two modes that carry a
+    // meaning of their own: 0 (no label) and 3 (the user's own text).
+    readonly property string fenceTitle: {
+        const mode = Plasmoid.configuration.labelMode;
+
+        if (mode === 0) {
+            return "";
+        }
+        if (mode === 3) {
+            return Plasmoid.configuration.labelText || "";
+        }
+
+        // FolderModel.url is a plain string, so the leaf of the path is cut out by hand.
+        let location = folderView.url;
+        location = (location === undefined || location === null) ? "" : String(location);
+
+        const fragment = location.indexOf("#");
+        if (fragment !== -1) {
+            location = location.substring(0, fragment);
+        }
+        const query = location.indexOf("?");
+        if (query !== -1) {
+            location = location.substring(0, query);
+        }
+        while (location.length > 0 && location.endsWith("/")) {
+            location = location.substring(0, location.length - 1);
+        }
+
+        const slash = location.lastIndexOf("/");
+        const leaf = slash === -1 ? "" : location.substring(slash + 1);
+
+        // desktop:/ and friends have no usable leaf - fall back to whatever Plasma
+        // makes of the URL ("Desktop", a pretty remote name, ...).
+        return leaf.length > 0 ? leaf : labelGenerator.displayLabel;
     }
 
     Folder.ViewPropertiesMenu {
@@ -323,7 +362,12 @@ FocusScope {
 
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.topMargin: folderViewLayerComponent.label !== null ? folderViewLayerComponent.label.height : 0
+        // org.kde.trans: the title bar is a separate band, not text floating over the
+        // icons, so the grid starts one spacing below it.
+        anchors.topMargin: folderViewLayerComponent.label !== null
+            ? (folderViewLayerComponent.label.height
+                + (folderViewLayerComponent.label.visible ? Kirigami.Units.smallSpacing : 0))
+            : 0
         anchors.right: parent.right
         anchors.bottom: parent.bottom
 
@@ -422,6 +466,31 @@ FocusScope {
                 }
             }
 
+            // org.kde.trans: the band the title sits in, drawn a little less transparent
+            // than the fence body so the two read as separate surfaces. The alpha is the
+            // one that composites on top of the body rectangle in main.qml to exactly
+            // 15% more opacity than the body itself (0 over an already opaque body).
+            Rectangle {
+                id: titleBarBackground
+
+                anchors.fill: parent
+                z: -1
+
+                color: plasmoid.configuration.userdefinedback && !plasmoid.configuration.usethemebackcolor
+                    ? (plasmoid.configuration.usercolor || "black")
+                    : Kirigami.Theme.backgroundColor
+
+                opacity: {
+                    const body = plasmoid.configuration.userdefinedback
+                        ? Math.max(0, Math.min(1, plasmoid.configuration.opacityslider / 100))
+                        : 0;
+                    if (body >= 1) {
+                        return 0;
+                    }
+                    return 1 - (1 - Math.min(1, body + 0.15)) / (1 - body);
+                }
+            }
+
             PlasmaComponents.Label {
                 id: text
 
@@ -435,7 +504,7 @@ FocusScope {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignTop
                 elide: Text.ElideMiddle
-                text: labelGenerator.displayLabel
+                text: folderViewLayerComponent.fenceTitle
                 font.underline: labelMouseArea.containsMouse
             }
 
