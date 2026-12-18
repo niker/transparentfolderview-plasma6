@@ -84,14 +84,64 @@ Item {
         return (slash === -1) ? path : path.substring(slash + 1);
     }
 
-    function desktopEntryText(urlString) {
-        const candidates = [urlString];
+    // Percent-decodes the path of a URL. Escapes are decoded in runs so the %XX triples of
+    // one multi-byte character stay together; a malformed run is left untouched.
+    function decodeUrlPath(path) {
+        return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+            try {
+                return decodeURIComponent(run);
+            } catch (e) {
+                return run;
+            }
+        });
+    }
 
-        // model.url.toString() is normally percent-encoded already; if it carries raw
-        // spaces (some KDirModel builds hand back the decoded path) retry encoded.
-        if (urlString.startsWith("file://") && urlString.indexOf("%") === -1 && / /.test(urlString)) {
-            candidates.push(urlString.replace(/ /g, "%20"));
+    // Every spelling of the same local path that a file:// read might accept. Qt hands back
+    // a percent-encoded URL on some builds and a decoded one on others, and a refused or
+    // not-found local read comes back blank without throwing, so guessing one form is not
+    // enough - try them all.
+    function entryUrlCandidates(urlString) {
+        const candidates = [];
+        const seen = {};
+
+        function add(candidate) {
+            if (candidate && !seen[candidate]) {
+                seen[candidate] = true;
+                candidates.push(candidate);
+            }
         }
+
+        add(urlString);
+
+        const parts = /^(file:\/\/[^/]*)(\/.*)$/.exec(urlString);
+        if (parts) {
+            const head = parts[1];
+            const decodedPath = decodeUrlPath(parts[2]);
+            const decoded = head + decodedPath;
+
+            add(decoded);
+
+            if (decoded.indexOf("%") === -1 && / /.test(decoded)) {
+                add(head + decodedPath.replace(/ /g, "%20"));
+            }
+        }
+
+        // model.url.toString() is normally percent-encoded already; if it carries raw spaces
+        // (some KDirModel builds hand back the decoded path) retry encoded.
+        if (urlString.startsWith("file://") && urlString.indexOf("%") === -1 && / /.test(urlString)) {
+            add(urlString.replace(/ /g, "%20"));
+        }
+
+        return candidates;
+    }
+
+    function desktopEntryText(urlString) {
+        const candidates = entryUrlCandidates(urlString);
+
+        main.entryDiagCandidates = candidates;
+        main.entryDiagStatus = -1;
+        main.entryDiagReady = -1;
+        main.entryDiagCand = -1;
 
         for (let i = 0; i < candidates.length; ++i) {
             try {
@@ -100,10 +150,14 @@ Item {
                 xhr.open("GET", candidates[i], false);
                 xhr.send();
 
+                main.entryDiagStatus = xhr.status;
+                main.entryDiagReady = xhr.readyState;
+
                 // file:// reads report status 0 on most Qt builds, but not every build
                 // reports 0 or 200 when it succeeds - trust the body, not the status.
                 if (xhr.responseText && xhr.responseText.length > 0) {
                     main.entryDiagNote = "read";
+                    main.entryDiagCand = i;
                     return xhr.responseText;
                 }
 
@@ -235,6 +289,10 @@ Item {
     // TEMP DIAG: how the last read of the entry ended up ("read", "blank" or "throw:...").
     property string entryDiagNote: ""
     property bool entryDiagLogged: false
+    property var entryDiagCandidates: []
+    property int entryDiagStatus: -1
+    property int entryDiagReady: -1
+    property int entryDiagCand: -1
     property int resolveAttempt: 0
     property var desktopEntry: resolveDesktopEntry()
 
@@ -262,6 +320,11 @@ Item {
             icon: found.icon,
             display: main.rawDisplay(),
             note: main.entryDiagNote,
+            st: main.entryDiagStatus,
+            rs: main.entryDiagReady,
+            cand: main.entryDiagCand,
+            url: urlString,
+            cands: main.entryDiagCandidates.join(" | "),
             locale: Qt.locale().name
         });
 
