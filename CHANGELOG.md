@@ -2,6 +2,14 @@
 
 All notable changes to the Transparent Folder View plasmoid.
 
+## 1.0.53
+
+### Improvements
+
+- A fence named after a hidden folder drops the leading dot in its title, so
+  `.config` is captioned "config". A folder called just "." keeps its dot and a
+  custom title is never rewritten.
+
 ## 1.0.52
 
 ### Fixes
