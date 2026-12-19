@@ -121,7 +121,14 @@ FocusScope {
         }
 
         const slash = location.lastIndexOf("/");
-        const leaf = slash === -1 ? "" : location.substring(slash + 1);
+        let leaf = slash === -1 ? "" : location.substring(slash + 1);
+
+        // org.kde.trans: a leading dot is filesystem bookkeeping, not something worth
+        // putting in a title, so ".config" is titled "config". A name that is only a dot
+        // keeps it, and a custom title (mode 3) is never touched.
+        if (leaf.length > 1 && leaf.startsWith(".")) {
+            leaf = leaf.substring(1);
+        }
 
         // desktop:/ and friends have no usable leaf - fall back to whatever Plasma
         // makes of the URL ("Desktop", a pretty remote name, ...).
